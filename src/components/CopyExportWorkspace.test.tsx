@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -17,6 +17,7 @@ import { CopyExportWorkspace } from "./CopyExportWorkspace";
 import { assetQueryFromV1, createAssetQueryV1 } from "../query";
 import type {
   CopyExportRules,
+  CopyPlanIssue,
   OrganizationPlanItemV2,
   OrganizationPlanSummaryV2,
   OrganizationPlanV2,
@@ -60,6 +61,22 @@ const summary: OrganizationPlanSummaryV2 = {
         fileCount: 4,
         byteCount: 2048,
         children: [],
+      },
+      {
+        name: "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验",
+        relativePath: "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验",
+        fileCount: 3,
+        byteCount: 1024,
+        children: [
+          {
+            name: "交付版本 02 – café 与 финальная подборка",
+            relativePath:
+              "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/交付版本 02 – café 与 финальная подборка",
+            fileCount: 2,
+            byteCount: 512,
+            children: [],
+          },
+        ],
       },
     ],
   },
@@ -133,20 +150,42 @@ describe("CopyExportWorkspace", () => {
     await user.click(screen.getByRole("button", { name: "选择" }));
     await waitFor(() => expect(api.grantOrganizationTargetParent).toHaveBeenCalledWith("D:/导出"));
 
+    expect(screen.getByText("复制到文件夹")).toBeInTheDocument();
+    expect(screen.queryByText(/原文件保持不变/)).not.toBeInTheDocument();
+    expect(document.querySelector(".copy-export-workspace .safety-dot")).toBeNull();
+
     await user.clear(screen.getByLabelText("新目录名称"));
     await user.type(screen.getByLabelText("新目录名称"), "旅途");
-    await user.click(screen.getByRole("button", { name: "生成只读预览" }));
+    await user.click(screen.getByRole("button", { name: "生成预览" }));
 
     await screen.findByText("第 1 / 2 页 · 共 101 项");
+    expect(screen.getByText("D:/导出/整理结果")).toBeInTheDocument();
+    const jobPanel = document.querySelector(".organization-job-panel");
+    const mappingHeading = document.querySelector(".organization-mapping-heading");
+    expect(jobPanel?.compareDocumentPosition(mappingHeading!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(api.createOrganizationPlanV2).toHaveBeenCalledWith({
       scope: { kind: "query", query },
       target: { parentGrantId: "grant-1", childName: "旅途" },
       rules,
     });
     expect(api.readOrganizationPlanV2).toHaveBeenCalledWith("plan-42", 1, 100);
-    expect(screen.getByText("99", { selector: ".organization-metric strong" })).toBeInTheDocument();
-    expect(screen.getAllByText("海边/晚霞.png").length).toBeGreaterThan(0);
-    expect(screen.getByText("D:/导出/整理结果/海边/晚霞.png")).toBeInTheDocument();
+    const rows = screen.getAllByRole("row");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]!).getByRole("columnheader", { name: "文件名" })).toBeInTheDocument();
+    expect(
+      within(rows[0]!).getByRole("columnheader", { name: "预计保存位置" }),
+    ).toBeInTheDocument();
+    expect(within(rows[1]!).getByRole("cell", { name: "晚霞.png" })).toBeInTheDocument();
+    expect(within(rows[1]!).getByRole("cell", { name: "海边/晚霞.png" })).toBeInTheDocument();
+    expect(screen.queryByText("预计去向")).not.toBeInTheDocument();
+    expect(screen.getAllByText("晚霞.png")).toHaveLength(1);
+    expect(screen.queryByText("D:/导出/整理结果/海边/晚霞.png")).not.toBeInTheDocument();
+    expect(document.querySelector(".organization-detail")).toBeNull();
+    expect(document.querySelector(".copy-export-tree")).toBeNull();
+    expect(document.querySelector(".copy-export-summary")).toBeNull();
+    expect(screen.queryByLabelText("冻结的预览设置")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "下一页" }));
     await waitFor(() =>
@@ -179,11 +218,59 @@ describe("CopyExportWorkspace", () => {
       />,
     );
 
-    await screen.findByRole("option", { name: /D:\/导出/ });
+    await user.click(screen.getByText("恢复已保存的预览", { selector: "summary" }));
+    const recentPlanOption = await screen.findByRole("option", {
+      name: /整理结果.*101 张/,
+    });
+    expect(recentPlanOption).toHaveAttribute("title", "D:/导出/整理结果");
     await user.selectOptions(screen.getByLabelText("恢复已保存的预览"), "plan-42");
     await screen.findByText("第 1 / 2 页 · 共 101 项");
     expect(screen.getByLabelText("目录布局")).toHaveValue("capture_year_month");
-    expect(screen.getByLabelText("冻结的预览设置")).toHaveTextContent("按拍摄年月整理");
+  });
+
+  it("shows an existing target as a readable reason on each blocked file row", async () => {
+    const user = userEvent.setup();
+    const targetIssue: CopyPlanIssue = {
+      code: "target_exists",
+      detail: "目标文件夹已存在；复制计划只允许创建全新的目录。",
+      assetId: null,
+      sourcePath: null,
+      targetPath: summary.targetRoot,
+    };
+    const blockedSummary: OrganizationPlanSummaryV2 = {
+      ...summary,
+      status: "blocked",
+      eligibleCount: 0,
+      blockedCount: 1,
+      issues: [targetIssue],
+    };
+    api.createOrganizationPlanV2.mockResolvedValueOnce(blockedSummary);
+    api.readOrganizationPlanV2.mockResolvedValueOnce({
+      ...planPage(1),
+      summary: blockedSummary,
+      items: [{ ...item, status: "blocked", issues: [targetIssue] }],
+      itemTotal: 1,
+    });
+    render(
+      <CopyExportWorkspace
+        query={query}
+        selectedAssetIds={[]}
+        matchedCount={1}
+        planIpcReady
+        onClose={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "选择" }));
+    await waitFor(() => expect(api.grantOrganizationTargetParent).toHaveBeenCalled());
+    await user.click(screen.getByRole("button", { name: "生成预览" }));
+
+    expect(
+      await screen.findByText("无法复制：目标文件夹已存在；复制计划只允许创建全新的目录。"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("当前预览有 1 项无法复制")).toBeInTheDocument();
+    expect(screen.queryByText("target_exists")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制…" })).toBeDisabled();
   });
 
   it("clears a query-scoped preview when the active filter changes", async () => {
@@ -199,7 +286,7 @@ describe("CopyExportWorkspace", () => {
 
     await user.click(screen.getByRole("radio", { name: /当前全部匹配/ }));
     await user.click(screen.getByRole("button", { name: "选择" }));
-    await user.click(screen.getByRole("button", { name: "生成只读预览" }));
+    await user.click(screen.getByRole("button", { name: "生成预览" }));
     await screen.findByText("第 1 / 2 页 · 共 101 项");
 
     view.rerender(
@@ -228,7 +315,12 @@ describe("CopyExportWorkspace", () => {
     expect(await screen.findAllByText(/整理预览仅在 PhotoOrganizer 桌面应用中可用/)).toHaveLength(
       2,
     );
-    expect(screen.getByRole("button", { name: "生成只读预览" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "生成预览" })).toBeDisabled();
+    await user.click(screen.getByText("恢复已保存的预览", { selector: "summary" }));
+    expect(screen.getByLabelText("已保存的复制任务")).toBeInTheDocument();
+    await user.click(screen.getByText("任务记录"));
+    expect(screen.getByLabelText("已保存的复制任务")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制…" })).toBeDisabled();
     expect(api.grantOrganizationTargetParent).not.toHaveBeenCalled();
     expect(api.createOrganizationPlanV2).not.toHaveBeenCalled();
     expect(api.readOrganizationPlanV2).not.toHaveBeenCalled();

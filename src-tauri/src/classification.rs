@@ -93,6 +93,14 @@ pub fn normalize_override_value(field: &str, value: Value) -> AppResult<Value> {
             "{field} override cannot be empty"
         )));
     }
+    if field == FIELD_PRIMARY_CATEGORY
+        && !crate::topics::is_active_topic_id(value)
+        && value != "photo_other"
+    {
+        return Err(AppError::InvalidArgument(format!(
+            "unsupported primary category {value}"
+        )));
+    }
     Ok(Value::String(value.to_owned()))
 }
 
@@ -381,5 +389,35 @@ mod tests {
         );
         assert_eq!(result.saturation_level.effective.as_deref(), Some("high"));
         assert_eq!(result.saturation_level.source, ClassificationSource::Manual);
+    }
+
+    #[test]
+    fn manual_primary_category_accepts_only_active_topics_and_other() {
+        for value in [
+            "photo_portrait",
+            "photo_landscape",
+            "photo_wildlife",
+            "photo_still_life",
+            "photo_other",
+        ] {
+            assert_eq!(
+                normalize_override_value(FIELD_PRIMARY_CATEGORY, Value::String(value.to_owned()))
+                    .expect("active primary values should be accepted"),
+                Value::String(value.to_owned())
+            );
+        }
+        for value in [
+            "photo_architecture",
+            "photo_macro",
+            "photo_abstract",
+            "photo_street",
+            "photo_vehicle",
+            "unknown",
+        ] {
+            assert!(
+                normalize_override_value(FIELD_PRIMARY_CATEGORY, Value::String(value.to_owned()))
+                    .is_err()
+            );
+        }
     }
 }

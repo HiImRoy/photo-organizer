@@ -230,6 +230,7 @@ try {
     }
 
     Write-Step "Checking the manual Tauri launch environment"
+    Write-Check "Source" ("current local working tree: {0} (no git pull)" -f $projectRoot)
 
     foreach ($requiredFile in @(
         @{ Name = "Manual Tauri config"; Path = $manualConfig },
@@ -422,7 +423,7 @@ try {
 
         Write-Host "Data:     $env:PHOTO_ORGANIZER_DATA_DIR"
         Write-Host "WebView2: $env:PHOTO_ORGANIZER_WEBVIEW_DATA_DIR"
-        Write-Step "Starting Tauri desktop with the manual config (beforeDevCommand is disabled; no dev server)"
+        Write-Step "Building/starting Tauri desktop (Rust compile as needed; no dev server)"
         Invoke-NativeChecked "Tauri desktop startup" $npmPath @("run", "tauri", "--", "dev", "--config", $manualConfig, "--no-dev-server")
     }
 }

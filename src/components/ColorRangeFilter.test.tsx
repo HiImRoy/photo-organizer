@@ -218,6 +218,11 @@ describe("ColorRangeFilter", () => {
     expect(onChange).toHaveBeenCalledWith(90.5, 59);
   });
 
+  it("announces accent matching at balanced strictness", () => {
+    setupWheel(90, 60, 0.5);
+    expect(screen.getByText("全图目标色面积 ≥ 18% 或醒目强调色匹配")).toBeInTheDocument();
+  });
+
   it("keeps keyboard endpoint adjustments above the minimum width", () => {
     const { onChange } = setupWheel(90, 15);
     fireEvent.keyDown(screen.getByRole("slider", { name: "调整色相范围起点" }), {

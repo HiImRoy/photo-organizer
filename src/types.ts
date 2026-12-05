@@ -824,6 +824,16 @@ export interface SimilarAsset extends WorkflowAsset {
   similarity: number;
 }
 
+export type SimilarityDimension = "color" | "content";
+
+export interface SimilarAssetSearchResponse {
+  dimension: SimilarityDimension;
+  items: SimilarAsset[];
+  candidateCount: number;
+  omittedCount: number;
+  truncated: boolean;
+}
+
 export interface LocalSearchResponse {
   query: string;
   normalizedQuery: string;

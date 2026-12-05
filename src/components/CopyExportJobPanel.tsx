@@ -93,7 +93,12 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
         const requestedPage = jobPageRef.current;
         const latestJob = await getCopyExportJob(jobId, requestedPage, JOB_ITEM_PAGE_SIZE);
         if (!active || generation !== pollGenerationRef.current) return;
-        if (latestJob === null || latestJob.itemPage === jobPageRef.current) setJob(latestJob);
+        if (latestJob === null || latestJob.itemPage === jobPageRef.current) {
+          setJob(latestJob);
+          if (latestJob !== null) {
+            setNotice((current) => (current?.startsWith("任务已启动") ? null : current));
+          }
+        }
         if (latestJob !== null && isCopyJobActive(latestJob.state)) {
           timer = setTimeout(() => void poll(), JOB_STATUS_POLL_MS);
         } else {
@@ -227,9 +232,9 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
       jobPageRef.current = 1;
       setJobId(result.jobId);
       setPollRefresh((value) => value + 1);
-      setNotice(operationStartMessage(prepared.operation));
+      setNotice("任务已启动");
       void refreshRecentJobs().catch((reason: unknown) => {
-        setNotice(`任务已启动；刷新任务列表失败：${messageFrom(reason)}`);
+        setError(`任务已启动，但无法刷新任务记录：${messageFrom(reason)}`);
       });
     } catch (reason) {
       setError(`${messageFrom(reason)}。请重新生成预览后重试。`);
@@ -325,6 +330,30 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
   const jobCanRollback = Boolean(
     job && ["completed", "partial", "interrupted", "reconcile_required"].includes(job.state),
   );
+  const startPending = !job && notice?.startsWith("任务已启动") === true;
+  const activeJob = Boolean(
+    runtimeIsRunning || (job && isCopyJobActive(job.state)) || startPending,
+  );
+  const taskFeedbackNotice =
+    notice && !notice.startsWith("任务已启动") && !notice.startsWith("已请求停止") ? notice : null;
+  const currentStatus = activeJob
+    ? notice?.startsWith("已请求停止")
+      ? "正在停止 · 当前文件会安全收尾"
+      : runtimeIsRunning && progress
+        ? `${progressPhaseLabel(progress.phase)} · ${completedItems.toLocaleString()} / ${totalItems.toLocaleString()} 项`
+        : job
+          ? copyJobStateLabel(job.state)
+          : "任务已启动"
+    : plan && plan.blockedCount > 0
+      ? `当前预览有 ${plan.blockedCount.toLocaleString()} 项无法复制`
+      : plan && plan.skippedCount > 0
+        ? `当前预览将跳过 ${plan.skippedCount.toLocaleString()} 项`
+        : (taskFeedbackNotice ??
+          (job
+            ? job.state === "completed"
+              ? `上次复制已完成 · ${completedItems.toLocaleString()} / ${totalItems.toLocaleString()} 项`
+              : `${copyJobStateLabel(job.state)} · ${completedItems.toLocaleString()} / ${totalItems.toLocaleString()} 项`
+            : notice));
   const activePreflight =
     preflight?.operation === "copy" &&
     (preflightPlanGeneration !== planGeneration ||
@@ -339,33 +368,66 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
 
   return (
     <section className="organization-job-panel" aria-label="安全复制任务">
-      <div className="organization-preview-heading">
-        <div>
-          <h2>复制任务</h2>
-          <span>
-            {job
-              ? `${copyJobStateLabel(job.state)} · ${formatDate(job.createdAt)}`
-              : "复制原文件字节，不转码"}
-          </span>
-          {job ? <span title={job.targetRoot}>{job.targetRoot}</span> : null}
+      <div className="organization-preview-heading copy-export-job-heading">
+        <div className="copy-export-task-title">
+          <h2 className="sr-only">复制任务</h2>
+          {currentStatus ? <span role="status">{currentStatus}</span> : null}
         </div>
-        <label className="organization-actions">
-          <span className="sr-only">已保存的复制任务</span>
+        <details className="copy-export-history-disclosure copy-export-job-history">
+          <summary>任务记录</summary>
+          <label className="sr-only" htmlFor="saved-copy-job">
+            已保存的复制任务
+          </label>
           <select
+            id="saved-copy-job"
             aria-label="已保存的复制任务"
             value={jobId ?? ""}
             disabled={!jobIpcReady || busy}
             onChange={(event) => void loadJob(event.target.value)}
+            className="copy-export-select"
           >
-            <option value="">选择任务记录</option>
+            <option value="">选择历史任务</option>
             {recentJobs.map((recent) => (
-              <option key={recent.jobId} value={recent.jobId}>
+              <option key={recent.jobId} value={recent.jobId} title={recent.targetRoot}>
                 {formatDate(recent.createdAt)} · {copyJobStateLabel(recent.state)} ·{" "}
-                {recent.progressCompletedItems}/{recent.progressTotalItems} · {recent.targetRoot}
+                {recent.progressCompletedItems}/{recent.progressTotalItems} ·{" "}
+                {targetFolderName(recent.targetRoot)}
               </option>
             ))}
           </select>
-        </label>
+        </details>
+        <div
+          className="organization-actions copy-export-operation-actions"
+          aria-label="复制任务操作"
+        >
+          <button
+            type="button"
+            className="primary-action copy-export-primary"
+            disabled={
+              !jobIpcReady ||
+              busy ||
+              activeJob ||
+              !plan ||
+              plan.status !== "ready" ||
+              plan.blockedCount > 0
+            }
+            onClick={() => {
+              if (plan) void prepare("copy", plan.planId);
+            }}
+          >
+            复制…
+          </button>
+          {jobCanCancel ? (
+            <button
+              type="button"
+              className="tool-button"
+              disabled={busy}
+              onClick={() => void requestCancel()}
+            >
+              请求停止
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {!jobIpcReady ? (
@@ -378,64 +440,32 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
           {error}
         </div>
       ) : null}
-      {notice ? (
-        <div className="organization-message" role="status">
-          {notice}
-        </div>
-      ) : null}
-
-      <div className="organization-actions" aria-label="复制任务操作">
-        <button
-          type="button"
-          className="primary-action"
-          disabled={
-            !jobIpcReady || busy || !plan || plan.status !== "ready" || plan.blockedCount > 0
-          }
-          onClick={() => {
-            if (plan) void prepare("copy", plan.planId);
-          }}
-        >
-          检查并准备复制
-        </button>
-        {jobCanCancel ? (
-          <button
-            type="button"
-            className="tool-button"
-            disabled={busy}
-            onClick={() => void requestCancel()}
-          >
-            请求停止
-          </button>
-        ) : null}
-        {jobCanResume ? (
-          <button
-            type="button"
-            className="tool-button"
-            disabled={!jobIpcReady || busy}
-            onClick={() => void prepare("resume", job!.jobId)}
-          >
-            重新检查并恢复
-          </button>
-        ) : null}
-        {jobCanRollback ? (
-          <button
-            type="button"
-            className="tool-button"
-            disabled={!jobIpcReady || busy}
-            onClick={() => void prepare("rollback", job!.jobId)}
-          >
-            预览撤销
-          </button>
-        ) : null}
-      </div>
-
-      {runtime?.progress ? (
-        <p className="organization-message" role="status">
-          {progressPhaseLabel(runtime.progress.phase)}
-          {runtime.progress.currentOrdinal !== null
-            ? ` · 正在处理第 ${runtime.progress.currentOrdinal + 1} 项`
-            : ""}
-        </p>
+      {jobCanResume || jobCanRollback ? (
+        <details className="copy-export-secondary-actions">
+          <summary>恢复或撤销任务</summary>
+          <div className="organization-actions" aria-label="恢复或撤销任务">
+            {jobCanResume ? (
+              <button
+                type="button"
+                className="tool-button"
+                disabled={!jobIpcReady || busy}
+                onClick={() => void prepare("resume", job!.jobId)}
+              >
+                重新检查并恢复
+              </button>
+            ) : null}
+            {jobCanRollback ? (
+              <button
+                type="button"
+                className="tool-button"
+                disabled={!jobIpcReady || busy}
+                onClick={() => void prepare("rollback", job!.jobId)}
+              >
+                预览撤销
+              </button>
+            ) : null}
+          </div>
+        </details>
       ) : null}
       {runtime?.error ? (
         <div className="organization-message is-error" role="alert">
@@ -444,7 +474,8 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
       ) : null}
 
       {job ? (
-        <>
+        <details className="copy-export-job-details">
+          <summary>查看任务明细</summary>
           <div className="organization-summary" aria-label="复制进度">
             <Metric label="已完成" value={completedItems} />
             <Metric label="总项目" value={totalItems} />
@@ -525,14 +556,8 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
               下一页
             </button>
           </div>
-        </>
-      ) : (
-        <p className="organization-space-note" role="status">
-          {plan
-            ? `尚无打开的任务。当前计划：${plan.targetRoot} · ${plan.eligibleCount.toLocaleString()} 项待复制。`
-            : "生成或恢复计划后可检查复制；已保存任务可从上方列表恢复查看。"}
-        </p>
-      )}
+        </details>
+      ) : null}
 
       {activePreflight ? (
         <div className="modal-backdrop">
@@ -566,7 +591,11 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
               {formatBytes(activePreflight.estimatedBytes)}
             </p>
             <p>阻止项：{activePreflight.blockedCount.toLocaleString()}</p>
-            <p>授权将在 5 分钟内失效；确认后开始前会再次检查计划和目标目录。</p>
+            {activePreflight.operation === "copy" ? (
+              <p>不会覆盖已存在的文件，原文件保持不变。</p>
+            ) : activePreflight.operation === "rollback" ? (
+              <p>只会撤销本任务生成并通过核验的副本。</p>
+            ) : null}
             <div className="dialog-actions">
               <button
                 type="button"
@@ -582,7 +611,7 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
                 disabled={busy || activePreflight.blockedCount > 0}
                 onClick={() => void confirmPreparedOperation()}
               >
-                {busy ? "正在提交…" : "确认并继续"}
+                {busy ? "正在提交…" : confirmationButtonLabel(activePreflight.operation)}
               </button>
             </div>
           </section>
@@ -658,12 +687,8 @@ function confirmationTitle(operation: CopyExportPreflight["operation"]) {
       : "确认撤销生成副本";
 }
 
-function operationStartMessage(operation: CopyExportPreflight["operation"]) {
-  return operation === "copy"
-    ? "复制任务已启动。"
-    : operation === "resume"
-      ? "恢复任务已启动。"
-      : "撤销任务已启动。";
+function confirmationButtonLabel(operation: CopyExportPreflight["operation"]) {
+  return operation === "copy" ? "确认复制" : operation === "resume" ? "确认恢复" : "确认撤销";
 }
 
 function reconcileDecisionMessage(decision: CopyExportReconcileDecision) {
@@ -677,4 +702,13 @@ function reconcileDecisionMessage(decision: CopyExportReconcileDecision) {
 
 function messageFrom(reason: unknown) {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function targetFolderName(path: string) {
+  return (
+    path
+      .replace(/[\\/]+$/, "")
+      .split(/[\\/]/)
+      .at(-1) || path
+  );
 }

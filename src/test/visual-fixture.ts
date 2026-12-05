@@ -1,10 +1,16 @@
 import { emptyEffectiveClassification } from "../types";
+import { assetQueryFromV1, createAssetQueryV1 } from "../query";
 import type {
   AssetListItem,
   AssetFilter,
   AssetPage,
   FolderSummary,
   LibrarySummary,
+  CopyPlanIssue,
+  OrganizationPlanItemV2,
+  OrganizationPlanSummaryV2,
+  OrganizationPlanV2,
+  OrganizationPlanScopeV2,
   ScanProgress,
   SemanticGroupSummary,
   SemanticLabelDescriptor,
@@ -14,7 +20,7 @@ import type {
   SortField,
 } from "../types";
 
-export type VisualFixtureScenario = "library" | "scanning" | "error";
+export type VisualFixtureScenario = "library" | "scanning" | "error" | "organization";
 
 export interface VisualFixture {
   scenario: VisualFixtureScenario;
@@ -35,13 +41,9 @@ const rootPath = "C:\\test-data\\专业界面验收图库";
 const semanticCatalog: SemanticLabelDescriptor[] = [
   ["photo_portrait", "人像"],
   ["photo_landscape", "风光"],
-  ["photo_street", "街拍"],
-  ["photo_architecture", "建筑"],
-  ["photo_still_life", "静物特写"],
   ["photo_wildlife", "动物"],
-  ["photo_macro", "植物"],
-  ["photo_vehicle", "交通工具"],
-  ["photo_abstract", "抽象艺术"],
+  ["photo_still_life", "静物特写"],
+  ["photo_other", "其他（含抽象）"],
   ["indoor", "室内"],
   ["outdoor", "室外"],
   ["single_person", "单人"],
@@ -58,11 +60,11 @@ const semanticCatalog: SemanticLabelDescriptor[] = [
     : ["single_person", "multiple_people", "animal", "vehicle", "plant", "food"].includes(id)
       ? "subject"
       : "context",
-  threshold: id === "single_person" ? 0.45 : 0.16,
+  threshold: id === "photo_other" ? 0 : id === "single_person" ? 0.45 : 0.16,
   isPrimaryCategory: id.startsWith("photo_"),
   taxonomyVersion:
     id.startsWith("photo_") || id === "indoor" || id === "outdoor"
-      ? "photo-organizer-photography-topics-v5"
+      ? "photo-organizer-photography-topics-v7"
       : "photo-organizer-subject-tags-v4",
 }));
 
@@ -173,6 +175,111 @@ const assets: AssetListItem[] = names.map((fileName, index) => {
   };
 });
 
+export function visualCopyExportPlanFixture(): OrganizationPlanV2 {
+  const scope: OrganizationPlanScopeV2 = {
+    kind: "query",
+    query: assetQueryFromV1(createAssetQueryV1(null)),
+  };
+  const rules = {
+    version: "copy-export-rules-v1" as const,
+    layout: "preserve_original" as const,
+    conflictPolicy: "block" as const,
+    missingCaptureTimePolicy: "block" as const,
+  };
+  const targetRoot = "D:/示例导出/2026 夏日行程/海岸与建筑最终交付";
+  const existingTargetIssue: CopyPlanIssue = {
+    code: "target_exists",
+    detail: "目标文件夹已存在；复制计划只允许创建全新的目录。",
+    assetId: null,
+    sourcePath: null,
+    targetPath: targetRoot,
+  };
+  const summary: OrganizationPlanSummaryV2 = {
+    planId: "visual-copy-plan",
+    revision: "visual-copy-revision",
+    status: "blocked",
+    scope,
+    targetRoot,
+    matchedCount: 12,
+    eligibleCount: 0,
+    skippedCount: 0,
+    blockedCount: 2,
+    estimatedBytes: 18_642_330,
+    issues: [existingTargetIssue],
+    snapshotBlake3: "visual-copy-snapshot",
+    createdAt: "2026-10-23T03:30:00Z",
+    rules,
+    tree: {
+      name: "海岸与建筑最终交付",
+      relativePath: "",
+      fileCount: 10,
+      byteCount: 18_642_330,
+      children: [
+        {
+          name: "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验",
+          relativePath: "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验",
+          fileCount: 6,
+          byteCount: 10_224_118,
+          children: [
+            {
+              name: "最终交付版本 02 – café 与 финальная подборка",
+              relativePath:
+                "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/最终交付版本 02 – café 与 финальная подборка",
+              fileCount: 3,
+              byteCount: 5_418_212,
+              children: [],
+            },
+          ],
+        },
+        {
+          name: "室内空间与展览记录",
+          relativePath: "室内空间与展览记录",
+          fileCount: 4,
+          byteCount: 7_911_060,
+          children: [],
+        },
+      ],
+    },
+  };
+  const items: OrganizationPlanItemV2[] = [
+    {
+      ordinal: 1,
+      assetId: 9200,
+      libraryId: library.id,
+      sourceRootPath: `${rootPath}/本地采集与精选原片`,
+      sourcePath: `${rootPath}/巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/青岛海岸_晨雾_001.jpg`,
+      sourceRelativePath: "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/青岛海岸_晨雾_001.jpg",
+      sourceFingerprintBlake3: "visual-source-hash-1",
+      sourceSize: 4_681_440,
+      sourceModifiedAt: 1_760_000_000,
+      captureTime: "2026-08-01T06:18:00",
+      classificationRevision: 3,
+      targetRelativePath: "巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/青岛海岸_晨雾_001.jpg",
+      targetPath: `${targetRoot}/巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/青岛海岸_晨雾_001.jpg`,
+      status: "blocked",
+      issues: [existingTargetIssue],
+    },
+    {
+      ordinal: 2,
+      assetId: 9201,
+      libraryId: library.id,
+      sourceRootPath: `${rootPath}/本地采集与精选原片`,
+      sourcePath: `${rootPath}/室内空间与展览记录/建筑立面_几何阴影_002.webp`,
+      sourceRelativePath: "室内空间与展览记录/建筑立面_几何阴影_002.webp",
+      sourceFingerprintBlake3: "visual-source-hash-2",
+      sourceSize: 3_214_880,
+      sourceModifiedAt: 1_760_000_001,
+      captureTime: "2026-08-02T07:18:00",
+      classificationRevision: 3,
+      targetRelativePath: "室内空间与展览记录/建筑立面_几何阴影_002.webp",
+      targetPath: `${targetRoot}/室内空间与展览记录/建筑立面_几何阴影_002.webp`,
+      status: "blocked",
+      issues: [existingTargetIssue],
+    },
+  ];
+  return { summary, items, itemTotal: 10, itemPage: 1, itemPageSize: 100 };
+}
+
 export function visualFixtureFromSearch(search: string): VisualFixture | null {
   const value = new URLSearchParams(search).get("visual-fixture");
   if (!isScenario(value)) return null;
@@ -234,7 +341,7 @@ export function visualFixtureFromSearch(search: string): VisualFixture | null {
       topicModel: {
         name: "SigLIP2-Base-Patch16-224",
         version: "onnx-int8-2026-08-11",
-        analysisVersion: "photo-organizer-semantic-topic-candidates-siglip2-v4",
+        analysisVersion: "photo-organizer-semantic-topic-candidates-siglip2-v7",
         license: "Apache-2.0",
         installed: true,
         modelSizeBytes: 378_000_135,
@@ -270,25 +377,28 @@ export function visualFixtureFromSearch(search: string): VisualFixture | null {
     },
     semanticCatalog,
     semanticGroups: [
-      {
-        labelId: "photo_landscape",
-        displayName: "风光",
+      ...[
+        ["photo_portrait", "人像"],
+        ["photo_landscape", "风光"],
+        ["photo_wildlife", "动物"],
+        ["photo_still_life", "静物特写"],
+        ["photo_other", "其他（含抽象）"],
+      ].map(([labelId, displayName]) => ({
+        labelId,
+        displayName,
         categoryGroup: "scene",
-        assetCount: 7,
-      },
+        assetCount: assets.filter(
+          (asset) => asset.classification.primaryCategory.effective === labelId,
+        ).length,
+      })),
       {
-        labelId: "photo_architecture",
-        displayName: "建筑",
-        categoryGroup: "scene",
-        assetCount: 4,
+        labelId: "outdoor",
+        displayName: "室外",
+        categoryGroup: "context",
+        assetCount: assets.filter((asset) =>
+          asset.semanticLabels.some((label) => label.labelId === "outdoor"),
+        ).length,
       },
-      {
-        labelId: "photo_still_life",
-        displayName: "静物特写",
-        categoryGroup: "scene",
-        assetCount: 4,
-      },
-      { labelId: "outdoor", displayName: "室外", categoryGroup: "context", assetCount: 11 },
     ],
     folders: [
       { relativePath: "", assetCount: 18 },
@@ -328,12 +438,10 @@ function semanticLabelsFor(index: number) {
   const ids: ReadonlyArray<readonly [string, string]> = [
     ["photo_portrait", "人像"],
     ["photo_landscape", "风光"],
-    ["photo_street", "街拍"],
     ["photo_architecture", "建筑"],
     ["photo_still_life", "静物特写"],
     ["photo_wildlife", "动物"],
     ["photo_macro", "植物"],
-    ["photo_vehicle", "交通工具"],
     ["photo_abstract", "抽象艺术"],
   ];
   const primary = ids[index % ids.length];
@@ -347,8 +455,12 @@ function semanticLabelsFor(index: number) {
       threshold: 0.16,
       modelName: "SigLIP2-Base-Patch16-224",
       modelVersion: "onnx-int8-2026-08-11",
-      analysisVersion: "photo-organizer-semantic-topic-candidates-siglip2-v4",
-      taxonomyVersion: "photo-organizer-photography-topics-v5",
+      analysisVersion: isRetiredTopic(labelId)
+        ? "photo-organizer-semantic-topic-candidates-siglip2-v6"
+        : "photo-organizer-semantic-topic-candidates-siglip2-v7",
+      taxonomyVersion: isRetiredTopic(labelId)
+        ? "photo-organizer-photography-topics-v6"
+        : "photo-organizer-photography-topics-v7",
       analyzedAt: "2026-08-07T03:12:00Z",
       isManual: false,
       isPrimary: rank === 0,
@@ -363,7 +475,8 @@ function fixtureClassification(
   saturation: string,
 ) {
   const result = emptyEffectiveClassification();
-  const primary = labels.find((label) => label.isPrimary)?.labelId ?? null;
+  const rawPrimary = labels.find((label) => label.isPrimary)?.labelId ?? null;
+  const primary = rawPrimary ? (isActiveTopic(rawPrimary) ? rawPrimary : "photo_other") : null;
   const auxiliary = labels.filter((label) => !label.isPrimary).map((label) => label.labelId);
   result.primaryCategory = {
     auto: primary,
@@ -392,6 +505,22 @@ function fixtureClassification(
     source: "auto",
   };
   return result;
+}
+
+function isActiveTopic(labelId: string): boolean {
+  return ["photo_portrait", "photo_landscape", "photo_wildlife", "photo_still_life"].includes(
+    labelId,
+  );
+}
+
+function isRetiredTopic(labelId: string): boolean {
+  return [
+    "photo_street",
+    "photo_vehicle",
+    "photo_architecture",
+    "photo_macro",
+    "photo_abstract",
+  ].includes(labelId);
 }
 
 function matchesFilter(asset: AssetListItem, filter: AssetFilter) {
@@ -462,7 +591,9 @@ export function fixtureThumbnail(assetId: number): string {
 }
 
 function isScenario(value: string | null): value is VisualFixtureScenario {
-  return value === "library" || value === "scanning" || value === "error";
+  return (
+    value === "library" || value === "scanning" || value === "error" || value === "organization"
+  );
 }
 
 function compareAsset(left: AssetListItem, right: AssetListItem, sort: SortField): number {

@@ -77,6 +77,7 @@ Recheck it before and after all old-version runs.
    metadata, cache, and ownership counters; verify expected counts and zero
    failures. Hash the source fixture before and after. Never write to the 0069
    root or rebuild/replace its old executable.
+
 6. Update this plan with implementation details, test/check results, benchmark
    data, memory, and limitations.
 
@@ -139,16 +140,16 @@ during the final partial-batch progress callback.
 ## Verification
 
 - Focused test command: `cargo test --manifest-path src-tauri/Cargo.toml
-  --locked --offline --no-default-features --lib
-  existing_asset_lookup_session` — 1 passed.
+--locked --offline --no-default-features --lib
+existing_asset_lookup_session` — 1 passed.
 - Full Rust boundary check:
   `cargo test --manifest-path src-tauri/Cargo.toml --locked --offline
-  --no-default-features --all-targets` — 157 library tests, 1 semantic
+--no-default-features --all-targets` — 157 library tests, 1 semantic
   benchmark test, and 3 semantic-evaluate tests passed; import-benchmark had
   no unit tests. Total: 161 passed, 0 failed.
 - `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check` — passed.
 - `cargo clippy --manifest-path src-tauri/Cargo.toml --locked --offline
-  --no-default-features --lib --tests` — passed without warnings.
+--no-default-features --lib --tests` — passed without warnings.
 - `git diff --check` — passed.
 
 ## Release benchmark
@@ -170,14 +171,14 @@ skipped 1,000 with zero failures.
 Medians across the three runs (stage counters are cumulative elapsed work and
 are not additive wall-clock components):
 
-| Version | Pass | Wall ms | `fileMetadataUs` | `existingAssetLookupUs` | `cacheProbeUs` | `metadataLookupUs` | `ownershipLookupUs` |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Old | Cold | 17,294.37 | 86,597 | 3,016,324 | 0 | 3,108,363 | 11,870 |
-| Old | Cache reuse | 14,488.21 | 71,656 | 2,987,449 | 83,588 | 3,144,515 | 10,912 |
-| Old | Warm | 3,955.99 | 70,071 | 3,011,907 | 83,657 | 3,170,710 | 10,426 |
-| New | Cold | 11,781.62 | 51,212 | 8,758 | 0 | 64,545 | 3,728 |
-| New | Cache reuse | 9,388.77 | 49,138 | 18,388 | 49,810 | 122,878 | 4,502 |
-| New | Warm | 405.01 | 45,268 | 23,016 | 46,519 | 118,402 | 4,228 |
+| Version | Pass        |   Wall ms | `fileMetadataUs` | `existingAssetLookupUs` | `cacheProbeUs` | `metadataLookupUs` | `ownershipLookupUs` |
+| ------- | ----------- | --------: | ---------------: | ----------------------: | -------------: | -----------------: | ------------------: |
+| Old     | Cold        | 17,294.37 |           86,597 |               3,016,324 |              0 |          3,108,363 |              11,870 |
+| Old     | Cache reuse | 14,488.21 |           71,656 |               2,987,449 |         83,588 |          3,144,515 |              10,912 |
+| Old     | Warm        |  3,955.99 |           70,071 |               3,011,907 |         83,657 |          3,170,710 |              10,426 |
+| New     | Cold        | 11,781.62 |           51,212 |                   8,758 |              0 |             64,545 |               3,728 |
+| New     | Cache reuse |  9,388.77 |           49,138 |                  18,388 |         49,810 |            122,878 |               4,502 |
+| New     | Warm        |    405.01 |           45,268 |                  23,016 |         46,519 |            118,402 |               4,228 |
 
 Median wall-time reductions were 31.88% cold, 35.20% cache reuse, and 89.76%
 warm. Existing-asset lookup time fell by 99.71%, 99.38%, and 99.24%

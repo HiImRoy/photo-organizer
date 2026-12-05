@@ -46,6 +46,7 @@ function calculateFitScale(
 
 export interface PreviewController {
   asset: AssetListItem | null;
+  assetVersionKey: string;
   stageRef: React.RefObject<HTMLDivElement | null>;
   thumbnailSource: string | null;
   screenSource: string | null;
@@ -71,7 +72,7 @@ export interface PreviewController {
   onDoubleClick: (event: React.MouseEvent<HTMLDivElement>) => void;
   retryScreenPreview: () => void;
   onScreenError: () => void;
-  onOriginalError: () => void;
+  onOriginalError: (failedAssetId: number, failedVersion: string, failedSource: string) => void;
   retryOriginalPreview: () => void;
 }
 
@@ -96,7 +97,10 @@ export function usePreviewController(
   const [dragging, setDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const generation = useRef(0);
+  const originalAttempt = useRef(0);
+  const originalTimeout = useRef<number | null>(null);
   const assetRef = useRef<AssetListItem | null>(asset);
+  const originalSourceRef = useRef<string | null>(originalSource);
   const currentAssetIdRef = useRef<number | null>(null);
   const originalCacheRef = useRef(new Map<number, CachedOriginal>());
   const originalCacheBytesRef = useRef(0);
@@ -106,6 +110,7 @@ export function usePreviewController(
   const assetHeight = asset?.height && asset.height > 0 ? asset.height : 1;
   const assetVersionKey = asset ? previewAssetVersion(asset) : "";
   assetRef.current = asset;
+  originalSourceRef.current = originalSource;
   currentAssetIdRef.current = assetId;
 
   const loadOriginalForAsset = useCallback((target: AssetListItem): Promise<string> => {
@@ -127,6 +132,7 @@ export function usePreviewController(
 
     const request = fetchPreview(target.id, "original")
       .then((source) => {
+        if (originalInFlightRef.current.get(requestKey) !== request) return source;
         const estimatedBytes = source.length * 2;
         if (estimatedBytes <= MAX_ORIGINAL_CACHE_BYTES) {
           const previous = originalCacheRef.current.get(target.id);
@@ -152,11 +158,61 @@ export function usePreviewController(
         return source;
       })
       .finally(() => {
-        originalInFlightRef.current.delete(requestKey);
+        if (originalInFlightRef.current.get(requestKey) === request) {
+          originalInFlightRef.current.delete(requestKey);
+        }
       });
     originalInFlightRef.current.set(requestKey, request);
     return request;
   }, []);
+
+  const requestOriginalForAsset = useCallback(
+    (target: AssetListItem) => {
+      const requestGeneration = generation.current;
+      const requestAttempt = ++originalAttempt.current;
+      if (originalTimeout.current !== null) window.clearTimeout(originalTimeout.current);
+      setOriginalState("loading");
+      const timeout = window.setTimeout(() => {
+        if (originalTimeout.current === timeout) originalTimeout.current = null;
+        if (
+          generation.current === requestGeneration &&
+          originalAttempt.current === requestAttempt
+        ) {
+          originalInFlightRef.current.delete(`${target.id}:${previewAssetVersion(target)}`);
+          setOriginalState("error");
+        }
+      }, PREVIEW_TIMEOUT_MS);
+      originalTimeout.current = timeout;
+
+      void loadOriginalForAsset(target)
+        .then((source) => {
+          if (
+            generation.current !== requestGeneration ||
+            originalAttempt.current !== requestAttempt
+          )
+            return;
+          if (originalTimeout.current === timeout) {
+            window.clearTimeout(timeout);
+            originalTimeout.current = null;
+          }
+          setOriginalSource(source);
+          setOriginalState("loaded");
+        })
+        .catch(() => {
+          if (
+            generation.current !== requestGeneration ||
+            originalAttempt.current !== requestAttempt
+          )
+            return;
+          if (originalTimeout.current === timeout) {
+            window.clearTimeout(timeout);
+            originalTimeout.current = null;
+          }
+          setOriginalState("error");
+        });
+    },
+    [loadOriginalForAsset],
+  );
 
   useLayoutEffect(() => {
     const requestGeneration = ++generation.current;
@@ -217,6 +273,19 @@ export function usePreviewController(
   }, [assetHeight, assetId, assetVersionKey, assetWidth, loadOriginalForAsset]);
 
   useEffect(() => {
+    const target = assetRef.current;
+    if (!active || !target) return undefined;
+    requestOriginalForAsset(target);
+    return () => {
+      originalAttempt.current += 1;
+      if (originalTimeout.current !== null) {
+        window.clearTimeout(originalTimeout.current);
+        originalTimeout.current = null;
+      }
+    };
+  }, [active, assetHeight, assetId, assetVersionKey, assetWidth, requestOriginalForAsset]);
+
+  useEffect(() => {
     const targets = active ? prefetchAssets.slice(1, 3) : prefetchAssets.slice(0, 1);
     if (targets.length === 0) return undefined;
     const timer = window.setTimeout(() => {
@@ -272,17 +341,7 @@ export function usePreviewController(
   function loadOriginalIfNeeded() {
     if (!asset || originalSource || originalState === "loading" || originalState === "loaded")
       return;
-    const requestGeneration = generation.current;
-    setOriginalState("loading");
-    void loadOriginalForAsset(asset)
-      .then((value) => {
-        if (generation.current !== requestGeneration) return;
-        setOriginalSource(value);
-        setOriginalState("loaded");
-      })
-      .catch(() => {
-        if (generation.current === requestGeneration) setOriginalState("error");
-      });
+    requestOriginalForAsset(asset);
   }
 
   function retryScreenPreview() {
@@ -305,7 +364,14 @@ export function usePreviewController(
     setLoadState("error");
   }
 
-  function onOriginalError() {
+  function onOriginalError(failedAssetId: number, failedVersion: string, failedSource: string) {
+    const currentAsset = assetRef.current;
+    if (
+      currentAsset?.id !== failedAssetId ||
+      previewAssetVersion(currentAsset) !== failedVersion ||
+      originalSourceRef.current !== failedSource
+    )
+      return;
     if (asset) {
       const cached = originalCacheRef.current.get(asset.id);
       if (cached?.version === previewAssetVersion(asset)) {
@@ -313,13 +379,19 @@ export function usePreviewController(
         originalCacheBytesRef.current -= cached.estimatedBytes;
       }
     }
+    originalSourceRef.current = null;
+    originalAttempt.current += 1;
+    if (originalTimeout.current !== null) {
+      window.clearTimeout(originalTimeout.current);
+      originalTimeout.current = null;
+    }
     setOriginalSource(null);
     setOriginalState("error");
   }
 
   function retryOriginalPreview() {
-    setOriginalState("idle");
-    loadOriginalIfNeeded();
+    if (!asset) return;
+    requestOriginalForAsset(asset);
   }
 
   function zoomAround(next: number | "fit", anchor = { x: 0, y: 0 }) {
@@ -432,10 +504,7 @@ export function usePreviewController(
   }
 
   const displayScale = currentScale();
-  const displaySource =
-    zoom !== "fit" && zoom >= 1 && originalSource
-      ? originalSource
-      : (screenSource ?? thumbnailSource);
+  const displaySource = originalSource ?? screenSource ?? thumbnailSource;
   const zoomLabel = zoom === "fit" ? formatZoomPercent(fitScale) : formatZoomPercent(zoom);
   const navigatorFrame = useMemo(() => {
     const scale = Math.max(displayScale, 0.0001);
@@ -467,6 +536,7 @@ export function usePreviewController(
 
   return {
     asset,
+    assetVersionKey,
     stageRef,
     thumbnailSource,
     screenSource,

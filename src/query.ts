@@ -95,7 +95,9 @@ export function updateAssetQueryLibrary(
     ...query,
     libraryId,
     filter:
-      libraryId === null ? query.filter : { ...query.filter, favoriteOnly: false, collectionId: null },
+      libraryId === null
+        ? query.filter
+        : { ...query.filter, favoriteOnly: false, collectionId: null },
     page: 1,
   });
 }

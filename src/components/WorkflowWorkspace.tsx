@@ -12,7 +12,7 @@ import {
   fetchDuplicateGroups,
   fetchFavoriteAssets,
   fetchPreview,
-  fetchSimilarAssets,
+  fetchSimilarAssetSearch,
   fetchSimilarityClusters,
   fetchThumbnail,
   previewEditExport,
@@ -38,6 +38,7 @@ import {
   type AssetScopeInputV1,
   type ManualColorLabel,
   type SimilarAsset,
+  type SimilarityDimension,
   type SimilarityClusterResponse,
   type WorkflowAsset,
 } from "../types";
@@ -81,7 +82,7 @@ const tabs: ReadonlyArray<{ id: WorkflowTool; label: string }> = [
   { id: "collections", label: "收藏夹" },
   { id: "search", label: "AI 搜索" },
   { id: "duplicates", label: "重复清理" },
-  { id: "similar", label: "相似聚类" },
+  { id: "similar", label: "找相似" },
   { id: "compare", label: "比较" },
   { id: "edit", label: "图像编辑" },
 ];
@@ -111,8 +112,6 @@ export function WorkflowWorkspace({
   const [collection, setCollection] = useState<CollectionDetail | null>(null);
   const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
   const [searchResult, setSearchResult] = useState<LocalSearchResponse | null>(null);
-  const [similarAssets, setSimilarAssets] = useState<SimilarAsset[]>([]);
-  const [clusters, setClusters] = useState<SimilarityClusterResponse | null>(null);
   const [busy, setBusy] = useState(initialTool === "favorites" || initialTool === "collections");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -215,12 +214,21 @@ export function WorkflowWorkspace({
             <h2>查找与审阅</h2>
           </div>
           <div className="workflow-scope-summary">
-            <strong>{scopeDescription.label}</strong>
-            <span>
-              {scopeDescription.count.toLocaleString()} 张 ·
-              {scope.kind === "selection" ? "当前选择范围" : "当前查询范围"}
-            </span>
-            <small>{scope.kind === "selection" ? "显式选择范围" : "动态查询范围"}</small>
+            {tab === "similar" ? (
+              <>
+                <strong>当前图库</strong>
+                <span>相似搜索范围</span>
+              </>
+            ) : (
+              <>
+                <strong>{scopeDescription.label}</strong>
+                <span>
+                  {scopeDescription.count.toLocaleString()} 张 ·
+                  {scope.kind === "selection" ? "当前选择范围" : "当前查询范围"}
+                </span>
+                <small>{scope.kind === "selection" ? "显式选择范围" : "动态查询范围"}</small>
+              </>
+            )}
           </div>
           <nav aria-label="工作流工具">
             {tabs.map((item) => (
@@ -249,9 +257,11 @@ export function WorkflowWorkspace({
         {!isFloatingSearch ? (
           <header className="workflow-header">
             <div>
-              {embedded ? <small>当前范围 · {scopeDescription.label}</small> : null}
+              {embedded && tab !== "similar" ? (
+                <small>当前范围 · {scopeDescription.label}</small>
+              ) : null}
               <h1>{activeTab.label}</h1>
-              {embedded ? (
+              {embedded && tab !== "similar" ? (
                 <span className="workflow-context-scope">
                   {scopeDescription.count.toLocaleString()} 张 ·
                   {scope.kind === "selection" ? "显式选择范围" : "当前查询范围"}
@@ -394,22 +404,9 @@ export function WorkflowWorkspace({
 
         {tab === "similar" ? (
           <SimilarityView
-            activeAssetId={activeAsset?.id ?? selectedAssetIds[0] ?? null}
-            similarAssets={similarAssets}
-            clusters={clusters}
+            libraryId={libraryId}
+            activeAsset={activeAsset}
             onSelect={onSelectAsset}
-            onFind={(assetId) =>
-              run(async () => {
-                setSimilarAssets(await fetchSimilarAssets(libraryId, assetId));
-                setClusters(null);
-              })
-            }
-            onCluster={(threshold) =>
-              run(async () => {
-                setClusters(await fetchSimilarityClusters(libraryId, threshold));
-                setSimilarAssets([]);
-              })
-            }
           />
         ) : null}
 
@@ -731,76 +728,280 @@ function DuplicatesView({
   );
 }
 
+type SimilarityReference = Pick<WorkflowAsset, "id" | "fileName" | "fileSize" | "width" | "height">;
+
+type SimilarityQueryState =
+  | { key: string; status: "ready"; response: Awaited<ReturnType<typeof fetchSimilarAssetSearch>> }
+  | { key: string; status: "error"; message: string };
+
 function SimilarityView({
-  activeAssetId,
-  similarAssets,
-  clusters,
+  libraryId,
+  activeAsset,
   onSelect,
-  onFind,
-  onCluster,
 }: {
-  activeAssetId: number | null;
-  similarAssets: SimilarAsset[];
-  clusters: SimilarityClusterResponse | null;
+  libraryId: number;
+  activeAsset: AssetListItem | null;
   onSelect: (assetId: number) => void;
-  onFind: (assetId: number) => Promise<void>;
-  onCluster: (threshold: number) => Promise<void>;
 }) {
+  const [reference, setReference] = useState<SimilarityReference | null>(() =>
+    activeAsset ? similarityReferenceFrom(activeAsset) : null,
+  );
+  const [dimension, setDimension] = useState<SimilarityDimension>("color");
+  const [queryState, setQueryState] = useState<SimilarityQueryState | null>(null);
+  const [focusedResult, setFocusedResult] = useState<SimilarAsset | null>(null);
   const [threshold, setThreshold] = useState(0.92);
+  const [clusters, setClusters] = useState<SimilarityClusterResponse | null>(null);
+  const [clusterBusy, setClusterBusy] = useState(false);
+  const [clusterError, setClusterError] = useState<string | null>(null);
+  const queryGeneration = useRef(0);
+  const previousActiveAssetId = useRef<number | null>(activeAsset?.id ?? null);
+  const queryKey = [libraryId, reference?.id ?? "none", dimension].join(":");
+  const currentQuery = queryState?.key === queryKey ? queryState : null;
+  const currentImage =
+    focusedResult && activeAsset?.id === reference?.id
+      ? focusedResult
+      : (activeAsset ?? focusedResult);
+
+  useEffect(() => {
+    const nextActiveAssetId = activeAsset?.id ?? null;
+    if (nextActiveAssetId !== null && nextActiveAssetId !== previousActiveAssetId.current) {
+      setFocusedResult(null);
+    }
+    previousActiveAssetId.current = nextActiveAssetId;
+  }, [activeAsset?.id]);
+
+  useEffect(() => {
+    if (!reference) {
+      return undefined;
+    }
+
+    const generation = ++queryGeneration.current;
+    let current = true;
+    const key = [libraryId, reference.id, dimension].join(":");
+    void fetchSimilarAssetSearch(libraryId, reference.id, dimension)
+      .then((response) => {
+        if (!current || generation !== queryGeneration.current) return;
+        setQueryState({ key, status: "ready", response });
+      })
+      .catch((reason: unknown) => {
+        if (!current || generation !== queryGeneration.current) return;
+        setQueryState({ key, status: "error", message: messageFrom(reason) });
+      });
+    return () => {
+      current = false;
+      queryGeneration.current += 1;
+    };
+  }, [dimension, libraryId, reference]);
+
+  async function runClustering() {
+    setClusterBusy(true);
+    setClusterError(null);
+    try {
+      setClusters(await fetchSimilarityClusters(libraryId, threshold));
+    } catch (reason) {
+      setClusterError(messageFrom(reason));
+    } finally {
+      setClusterBusy(false);
+    }
+  }
+
+  const response = currentQuery?.status === "ready" ? currentQuery.response : null;
+  const loading = Boolean(reference && currentQuery === null);
+  const noComparableAssets =
+    response !== null &&
+    response.candidateCount > 0 &&
+    response.candidateCount <= response.omittedCount;
+
   return (
-    <div className="workflow-section">
-      <SectionIntro
-        title="视觉相似图片"
-        metric={clusters ? `${clusters.clusters.length} 组` : `${similarAssets.length} 张`}
-      />
-      <div className="workflow-actions similarity-actions">
-        <button
-          type="button"
-          disabled={activeAssetId === null}
-          onClick={() => activeAssetId !== null && void onFind(activeAssetId)}
-        >
-          查找当前图片的相似项
-        </button>
-        <label>
-          聚类阈值 {threshold.toFixed(2)}
-          <input
-            type="range"
-            min="0.82"
-            max="0.98"
-            step="0.01"
-            value={threshold}
-            onChange={(event) => setThreshold(Number(event.target.value))}
-          />
-        </label>
-        <button type="button" onClick={() => void onCluster(threshold)}>
-          构建相似组
-        </button>
+    <div className="workflow-section similarity-section">
+      <div className="similarity-query-controls">
+        <div className="similarity-query-topline">
+          <div className="similarity-reference">
+            {reference ? (
+              <>
+                <div className="similarity-reference-thumb">
+                  <WorkflowThumbnail
+                    assetId={reference.id}
+                    fileName={reference.fileName}
+                    decorative
+                  />
+                </div>
+                <div className="similarity-reference-name">
+                  <small>参考照片</small>
+                  <strong title={reference.fileName}>{reference.fileName}</strong>
+                </div>
+              </>
+            ) : (
+              <span className="similarity-no-reference">尚未选择参考照片</span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={!currentImage || currentImage.id === reference?.id}
+            onClick={() => {
+              if (!currentImage) return;
+              setReference(similarityReferenceFrom(currentImage));
+              setFocusedResult(null);
+            }}
+          >
+            用当前图片作参考
+          </button>
+        </div>
+        <div className="similarity-query-bottomline">
+          <div className="similarity-dimensions" role="group" aria-label="相似度维度">
+            {(
+              [
+                ["color", "颜色"],
+                ["content", "内容"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                type="button"
+                key={value}
+                className={dimension === value ? "is-active" : ""}
+                aria-pressed={dimension === value}
+                onClick={() => setDimension(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="similarity-library-scope">当前图库</span>
+        </div>
       </div>
-      {similarAssets.length ? (
-        <AssetMosaic assets={similarAssets} onSelect={onSelect} showSimilarity />
-      ) : null}
-      {clusters ? (
-        <div className="cluster-list">
-          <p className="workflow-meta">
-            已分析 {clusters.embeddedAssetCount} 张 · 候选对 {clusters.candidatePairCount}
-            {clusters.truncated ? " · 大图库已按 5000 张上限截断" : ""}
-          </p>
-          {clusters.clusters.map((cluster, index) => (
-            <article className="duplicate-group" key={cluster.id}>
-              <header>
-                <strong>相似组 {index + 1}</strong>
-                <span>{cluster.assets.length} 张</span>
-              </header>
-              <AssetMosaic assets={cluster.assets} onSelect={onSelect} showSimilarity />
-            </article>
-          ))}
+
+      {loading ? (
+        <div className="workflow-progress" role="status">
+          正在查找…
         </div>
       ) : null}
-      {!similarAssets.length && !clusters ? (
-        <EmptyWorkflow title="选择参考图或构建相似组" body="图片需要先完成语义分析并保存向量。" />
+      {currentQuery?.status === "error" ? (
+        <div className="workflow-banner is-error" role="alert">
+          {currentQuery.message}
+        </div>
       ) : null}
+      {reference && !loading && currentQuery?.status === "ready" ? (
+        <>
+          {response?.items.length ? (
+            <>
+              <p className="similarity-result-summary">
+                {dimension === "color" ? (
+                  <>
+                    按颜色接近程度排序 · 显示 {response.items.length.toLocaleString()} 张 ·
+                    当前图库候选 {response.candidateCount.toLocaleString()} 张
+                  </>
+                ) : (
+                  <>
+                    {response.candidateCount.toLocaleString()} 张候选
+                    {response.truncated ? " · 显示前 80 张" : ""}
+                  </>
+                )}
+                {response.omittedCount > 0
+                  ? " · 跳过 " + response.omittedCount + " 张缺少有效特征"
+                  : ""}
+              </p>
+              <AssetMosaic
+                assets={response.items}
+                similarityFormat={dimension === "color" ? "color-score" : "score"}
+                onSelect={(assetId) => {
+                  const result = response.items.find((asset) => asset.id === assetId);
+                  if (result) setFocusedResult(result);
+                  onSelect(assetId);
+                }}
+                activeAssetId={currentImage?.id ?? reference.id}
+                showSimilarity
+              />
+            </>
+          ) : noComparableAssets ? (
+            <EmptyWorkflow
+              title={dimension === "color" ? "先完成颜色分析" : "先完成内容分析"}
+              body={
+                "当前图库中有 " +
+                response.candidateCount +
+                " 张候选，但没有可用的" +
+                (dimension === "color" ? "颜色" : "内容") +
+                "特征。"
+              }
+            />
+          ) : response !== null && dimension === "color" && response.candidateCount > 0 ? (
+            <EmptyWorkflow
+              title="没有颜色足够接近的照片"
+              body={
+                "当前图库中有 " +
+                (response.candidateCount - response.omittedCount) +
+                " 张候选具备有效颜色特征，但没有照片通过严格颜色匹配。"
+              }
+            />
+          ) : (
+            <EmptyWorkflow title="没有相似图片" body="当前图库没有可比较的其他图片。" />
+          )}
+        </>
+      ) : null}
+      {!reference ? (
+        <EmptyWorkflow title="聚焦一张照片开始查找" body="查找范围是当前图库。" />
+      ) : null}
+
+      <details className="similarity-cluster-tools">
+        <summary>批量相似聚类</summary>
+        <div className="similarity-cluster-controls">
+          <label>
+            阈值 {threshold.toFixed(2)}
+            <input
+              type="range"
+              min="0.82"
+              max="0.98"
+              step="0.01"
+              value={threshold}
+              onChange={(event) => setThreshold(Number(event.target.value))}
+            />
+          </label>
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={clusterBusy}
+            onClick={() => void runClustering()}
+          >
+            {clusterBusy ? "正在聚类…" : "构建聚类"}
+          </button>
+        </div>
+        {clusterError ? (
+          <div className="workflow-banner is-error" role="alert">
+            {clusterError}
+          </div>
+        ) : null}
+        {clusters ? (
+          <div className="cluster-list">
+            <p className="workflow-meta">
+              已分析 {clusters.embeddedAssetCount} 张 · 候选对 {clusters.candidatePairCount}
+              {clusters.truncated ? " · 大图库已按 5000 张上限截断" : ""}
+            </p>
+            {clusters.clusters.map((cluster, index) => (
+              <article className="duplicate-group" key={cluster.id}>
+                <header>
+                  <strong>相似组 {index + 1}</strong>
+                  <span>{cluster.assets.length} 张</span>
+                </header>
+                <AssetMosaic assets={cluster.assets} onSelect={onSelect} showSimilarity />
+              </article>
+            ))}
+          </div>
+        ) : null}
+      </details>
     </div>
   );
+}
+
+function similarityReferenceFrom(
+  asset: AssetListItem | WorkflowAsset | SimilarAsset,
+): SimilarityReference {
+  return {
+    id: asset.id,
+    fileName: asset.fileName,
+    fileSize: asset.fileSize,
+    width: asset.width,
+    height: asset.height,
+  };
 }
 
 interface ComparePreviewState {
@@ -1419,6 +1620,7 @@ function AssetMosaic({
   actionLabel,
   onAction,
   showSimilarity = false,
+  similarityFormat = "percent",
   keeperFirst = false,
   activeAssetId = null,
   selectedAssetIds = [],
@@ -1432,6 +1634,7 @@ function AssetMosaic({
   actionLabel?: string;
   onAction?: (assetId: number) => void;
   showSimilarity?: boolean;
+  similarityFormat?: "percent" | "score" | "color-score";
   keeperFirst?: boolean;
   activeAssetId?: number | null;
   selectedAssetIds?: number[];
@@ -1460,6 +1663,7 @@ function AssetMosaic({
           onAction={onAction}
           keeperFirst={keeperFirst && index === 0}
           showSimilarity={showSimilarity}
+          similarityFormat={similarityFormat}
         />
       ))}
     </div>
@@ -1479,6 +1683,7 @@ function WorkflowAssetCard({
   onAction,
   keeperFirst,
   showSimilarity,
+  similarityFormat,
 }: {
   asset: WorkflowAsset | SimilarAsset;
   active: boolean;
@@ -1495,6 +1700,7 @@ function WorkflowAssetCard({
   onAction?: (assetId: number) => void;
   keeperFirst: boolean;
   showSimilarity: boolean;
+  similarityFormat: "percent" | "score" | "color-score";
 }) {
   const markable = Boolean(onUpdateRating && onUpdateColorLabel);
   const shellClassName = [
@@ -1506,8 +1712,20 @@ function WorkflowAssetCard({
   ]
     .filter(Boolean)
     .join(" ");
+  const similarityValue =
+    showSimilarity && "similarity" in asset
+      ? similarityFormat !== "percent"
+        ? asset.similarity.toFixed(2)
+        : String(Math.round(asset.similarity * 100)) + "%"
+      : "";
   const similarityLabel =
-    showSimilarity && "similarity" in asset ? ` ${Math.round(asset.similarity * 100)}%` : "";
+    showSimilarity && "similarity" in asset
+      ? similarityFormat === "score"
+        ? " 内容分 " + similarityValue
+        : similarityFormat === "color-score"
+          ? " 颜色分 " + similarityValue
+          : " " + similarityValue
+      : "";
 
   return (
     <article className={shellClassName} data-asset-id={asset.id}>
@@ -1547,7 +1765,9 @@ function WorkflowAssetCard({
         <WorkflowThumbnail assetId={asset.id} fileName={asset.fileName} />
         {keeperFirst ? <span className="keeper-badge">建议保留</span> : null}
         {showSimilarity && "similarity" in asset ? (
-          <span className="similarity-badge">{Math.round(asset.similarity * 100)}%</span>
+          <span className="similarity-badge">
+            {similarityFormat === "percent" ? similarityValue : similarityValue + " 分"}
+          </span>
         ) : null}
       </button>
       <div className="workflow-asset-meta">
@@ -1601,7 +1821,15 @@ function WorkflowAssetCard({
   );
 }
 
-function WorkflowThumbnail({ assetId, fileName }: { assetId: number; fileName: string }) {
+function WorkflowThumbnail({
+  assetId,
+  fileName,
+  decorative = false,
+}: {
+  assetId: number;
+  fileName: string;
+  decorative?: boolean;
+}) {
   const [source, setSource] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -1617,9 +1845,11 @@ function WorkflowThumbnail({ assetId, fileName }: { assetId: number; fileName: s
     };
   }, [assetId]);
   return source ? (
-    <img src={source} alt={fileName} loading="lazy" />
+    <img src={source} alt={decorative ? "" : fileName} aria-hidden={decorative} loading="lazy" />
   ) : (
-    <span className="workflow-thumb-placeholder">IMG</span>
+    <span className="workflow-thumb-placeholder" aria-hidden={decorative}>
+      IMG
+    </span>
   );
 }
 

@@ -299,7 +299,7 @@ export function SettingsDialog({
                         <strong>启用 GPU 加速</strong>
                         <small>
                           {gpuProviderReady
-                            ? "Provider 已就绪"
+                            ? "Provider 已就绪；更改将在下一次分析时应用"
                             : "Provider 未就绪，当前分析仍使用 CPU"}
                         </small>
                       </span>

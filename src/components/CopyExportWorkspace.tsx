@@ -8,19 +8,18 @@ import {
   listRecentOrganizationPlansV2,
   readOrganizationPlanV2,
 } from "../api";
-import { formatBytes, formatDate } from "../format";
+import { formatDate } from "../format";
 import { CopyExportJobPanel } from "./CopyExportJobPanel";
 import type {
   AssetQuery,
   CopyExportConflictPolicy,
   CopyExportLayout,
   CopyExportRules,
+  CopyPlanIssue,
   CreateOrganizationPlanV2Request,
   MissingCaptureTimePolicy,
-  OrganizationPlanItemV2,
   OrganizationPlanV2,
   OrganizationPlanScopeV2,
-  OrganizationTreeNode,
   RecentOrganizationPlanV2,
   TargetParentGrantResponse,
 } from "../types";
@@ -70,7 +69,6 @@ export function CopyExportWorkspace({
   const [plan, setPlan] = useState<OrganizationPlanV2 | null>(null);
   const [planQueryKey, setPlanQueryKey] = useState<string | null>(null);
   const [requestQueryKey, setRequestQueryKey] = useState<string | null>(null);
-  const [selectedOrdinal, setSelectedOrdinal] = useState<number | null>(null);
   const [recentPlans, setRecentPlans] = useState<RecentOrganizationPlanV2[]>([]);
   const [selectedRecentPlanId, setSelectedRecentPlanId] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -107,6 +105,39 @@ export function CopyExportWorkspace({
   }, [planIpcReady]);
 
   useEffect(() => {
+    if (
+      !import.meta.env.DEV ||
+      new URLSearchParams(window.location.search).get("visual-fixture") !== "organization"
+    ) {
+      return undefined;
+    }
+
+    let active = true;
+    void import("../test/visual-fixture").then(({ visualCopyExportPlanFixture }) => {
+      if (!active) return;
+      const fixture = visualCopyExportPlanFixture();
+      setPlan(fixture);
+      setPlanQueryKey(queryKey);
+      setSelectedRecentPlanId(fixture.summary.planId);
+      setRecentPlans([
+        {
+          planId: fixture.summary.planId,
+          revision: fixture.summary.revision,
+          status: fixture.summary.status,
+          targetRoot: fixture.summary.targetRoot,
+          matchedCount: fixture.summary.matchedCount,
+          eligibleCount: fixture.summary.eligibleCount,
+          blockedCount: fixture.summary.blockedCount,
+          createdAt: fixture.summary.createdAt,
+        },
+      ]);
+    });
+    return () => {
+      active = false;
+    };
+  }, [queryKey]);
+
+  useEffect(() => {
     if (previousQueryKeyRef.current === queryKey) return;
     previousQueryKeyRef.current = queryKey;
     if (scopeKind !== "query") return;
@@ -133,7 +164,6 @@ export function CopyExportWorkspace({
     (requestState === "creating" || requestState === "reading");
   const effectiveNotice =
     staleQueryPlan || staleQueryRequest ? "当前筛选已变化；旧预览已清除，请重新生成。" : notice;
-  const selectedItem = visiblePlan?.items.find((item) => item.ordinal === selectedOrdinal) ?? null;
   const builderDisabled = currentRequestState !== "idle";
   const displayedScope = visiblePlan?.summary.scope ?? scope;
   const displayedMatchedCount = visiblePlan?.summary.matchedCount ?? matchedCount;
@@ -184,7 +214,6 @@ export function CopyExportWorkspace({
     setPreviewGeneration((generation) => generation + 1);
     setPlan(null);
     setPlanQueryKey(null);
-    setSelectedOrdinal(null);
     setSelectedRecentPlanId("");
     if (requestState === "creating" || requestState === "reading") setRequestState("idle");
     if (hadPreview) setNotice("设置已更改；旧预览已清除，请重新生成。");
@@ -218,7 +247,6 @@ export function CopyExportWorkspace({
       if (!mountedRef.current || generation !== requestGenerationRef.current) return;
       setPlan(snapshot);
       setSelectedRecentPlanId(summary.planId);
-      setSelectedOrdinal(snapshot.items[0]?.ordinal ?? null);
       const recent = await listRecentOrganizationPlansV2();
       if (mountedRef.current && generation === requestGenerationRef.current) setRecentPlans(recent);
     } catch (reason) {
@@ -252,7 +280,6 @@ export function CopyExportWorkspace({
       setLayout(snapshot.summary.rules.layout);
       setConflictPolicy(snapshot.summary.rules.conflictPolicy);
       setMissingCaptureTimePolicy(snapshot.summary.rules.missingCaptureTimePolicy);
-      setSelectedOrdinal(snapshot.items[0]?.ordinal ?? null);
     } catch (reason) {
       if (mountedRef.current && generation === requestGenerationRef.current) {
         setError(messageFrom(reason));
@@ -278,7 +305,6 @@ export function CopyExportWorkspace({
       );
       if (!mountedRef.current || generation !== requestGenerationRef.current) return;
       setPlan(snapshot);
-      setSelectedOrdinal(snapshot.items[0]?.ordinal ?? null);
     } catch (reason) {
       if (mountedRef.current && generation === requestGenerationRef.current) {
         setError(messageFrom(reason));
@@ -291,10 +317,12 @@ export function CopyExportWorkspace({
   }
 
   return (
-    <section className="organization-workspace" aria-label="安全复制预览工作区">
+    <section
+      className="organization-workspace copy-export-workspace"
+      aria-label="安全复制预览工作区"
+    >
       <div className="organization-safety-banner">
-        <span className="safety-dot" aria-hidden="true" />
-        <strong>复制到新目录 · 原文件保持不变</strong>
+        <strong>复制到文件夹</strong>
         <span className="organization-scope-chip">
           {displayedScope.kind === "query"
             ? `全部匹配 ${displayedMatchedCount.toLocaleString()} 张`
@@ -318,7 +346,7 @@ export function CopyExportWorkspace({
       <div className="organization-columns">
         <aside className="organization-controls" aria-label="复制范围与规则">
           <div className="organization-panel-heading">
-            <h2>新建复制预览</h2>
+            <h2>复制设置</h2>
           </div>
 
           <fieldset className="organization-fieldset" disabled={builderDisabled}>
@@ -368,7 +396,6 @@ export function CopyExportWorkspace({
                     : "选择"}
               </button>
             </div>
-            <small>应用只会在此处新建你指定的子目录。</small>
           </div>
 
           <div className="organization-control-group">
@@ -448,7 +475,7 @@ export function CopyExportWorkspace({
           >
             {currentRequestState === "creating" || currentRequestState === "reading"
               ? "正在生成预览…"
-              : "生成只读预览"}
+              : "生成预览"}
           </button>
           {!planIpcReady ? (
             <p className="organization-space-note" role="status">
@@ -458,12 +485,15 @@ export function CopyExportWorkspace({
         </aside>
 
         <section className="organization-preview" aria-label="复制目标预览">
-          <div className="organization-preview-heading">
+          <div className="organization-preview-heading copy-export-preview-heading">
             <div>
-              <h2>目标预览</h2>
-              <span>{visiblePlan?.summary.targetRoot ?? "生成预览后查看完整目录和文件名"}</span>
+              <h2>文件清单</h2>
+              <span className="copy-export-target-path">
+                {visiblePlan?.summary.targetRoot ?? "选择目标目录后显示预定位置"}
+              </span>
             </div>
-            <div className="organization-actions">
+            <details className="copy-export-history-disclosure">
+              <summary>恢复已保存的预览</summary>
               <label className="sr-only" htmlFor="recent-copy-plan">
                 恢复已保存的预览
               </label>
@@ -473,80 +503,78 @@ export function CopyExportWorkspace({
                 disabled={!planIpcReady || currentRequestState !== "idle"}
                 onChange={(event) => void restorePlan(event.target.value)}
                 aria-label="恢复已保存的预览"
+                className="copy-export-select"
               >
-                <option value="">恢复已保存的预览</option>
+                <option value="">选择预览记录</option>
                 {recentPlans.map((recent) => (
-                  <option value={recent.planId} key={recent.planId}>
-                    {formatDate(recent.createdAt)} · {recent.targetRoot} · {recent.matchedCount} 张
+                  <option value={recent.planId} key={recent.planId} title={recent.targetRoot}>
+                    {formatDate(recent.createdAt)} · {targetFolderName(recent.targetRoot)} ·{" "}
+                    {recent.matchedCount} 张
                   </option>
                 ))}
               </select>
-            </div>
+            </details>
           </div>
+
+          <CopyExportJobPanel
+            plan={visiblePlan?.summary ?? null}
+            planGeneration={previewGeneration}
+            jobIpcReady={copyJobIpcReady}
+          />
 
           {visiblePlan ? (
             <>
-              <div className="organization-summary" aria-label="预览统计">
-                <Metric label="匹配" value={visiblePlan.summary.matchedCount} />
-                <Metric label="可复制" value={visiblePlan.summary.eligibleCount} />
-                <Metric label="跳过" value={visiblePlan.summary.skippedCount} />
-                <Metric label="阻止" value={visiblePlan.summary.blockedCount} />
-              </div>
-              <div className="organization-message" aria-label="冻结的预览设置">
-                冻结设置：
-                {visiblePlan.summary.rules.layout === "preserve_original"
-                  ? "保留原目录和原文件名"
-                  : "按拍摄年月整理"}
-                · 同名文件：{conflictPolicyLabel(visiblePlan.summary.rules.conflictPolicy)} ·
-                缺少拍摄时间：
-                {missingTimePolicyLabel(visiblePlan.summary.rules.missingCaptureTimePolicy)}
-              </div>
-              <div className="organization-tree" aria-label="目标目录结构">
-                <strong>目标目录</strong>
-                <TreeList node={visiblePlan.summary.tree} />
-              </div>
               <div className="organization-mapping-heading">
-                <strong>逐项目标与文件名</strong>
                 <span>
                   第 {visiblePlan.itemPage} / {pageCount || 1} 页 · 共{" "}
                   {visiblePlan.itemTotal.toLocaleString()} 项
                 </span>
               </div>
-              <div className="organization-mapping-table" role="table" aria-label="复制文件清单">
+              <div
+                className="organization-mapping-table copy-export-file-list"
+                role="table"
+                aria-label="复制文件清单"
+              >
                 <div className="organization-mapping-row is-header" role="row">
-                  <span role="columnheader">源文件</span>
-                  <span role="columnheader">目标文件</span>
-                  <span role="columnheader">状态</span>
+                  <span role="columnheader">文件名</span>
+                  <span role="columnheader">预计保存位置</span>
                 </div>
                 {visiblePlan.items.map((item) => (
-                  <button
-                    type="button"
-                    className={
-                      selectedOrdinal === item.ordinal
-                        ? "organization-mapping-row is-selected"
-                        : "organization-mapping-row"
-                    }
+                  <div
+                    className="organization-mapping-row copy-export-file-row"
                     key={`${item.ordinal}:${item.assetId}`}
                     role="row"
-                    onClick={() => setSelectedOrdinal(item.ordinal)}
                   >
-                    <span role="cell" title={item.sourcePath}>
-                      {item.sourceRelativePath}
+                    <span role="cell" className="copy-export-file-name" title={item.sourcePath}>
+                      {relativeFileName(item.sourceRelativePath)}
                     </span>
-                    <span role="cell" title={item.targetPath}>
-                      {item.targetRelativePath}
+                    <span
+                      role="cell"
+                      className="copy-export-target-cell"
+                      title={item.targetRelativePath || item.targetPath}
+                    >
+                      <span className="copy-export-target-relative-path">
+                        {item.targetRelativePath || "暂时无法生成保存位置"}
+                      </span>
+                      {copyItemReason(item) ? (
+                        <small className="copy-export-item-reason">{copyItemReason(item)}</small>
+                      ) : null}
                     </span>
-                    <span className="mapping-status" role="cell">
-                      {planItemStatusLabel(item.status)}
-                    </span>
-                  </button>
+                  </div>
                 ))}
                 {visiblePlan.items.length === 0 ? (
                   <div className="organization-empty is-compact">
-                    <strong>此预览没有文件</strong>
+                    <strong>此预览没有可列出的文件</strong>
                   </div>
                 ) : null}
               </div>
+              {unlistedPlanIssues(visiblePlan).length > 0 ? (
+                <ul className="copy-export-plan-issues" aria-label="其他预览问题">
+                  {unlistedPlanIssues(visiblePlan).map((issue, index) => (
+                    <li key={`${issue.code}:${index}`}>{copyIssueMessage(issue)}</li>
+                  ))}
+                </ul>
+              ) : null}
               <div className="organization-actions" aria-label="预览分页">
                 <button
                   type="button"
@@ -568,133 +596,58 @@ export function CopyExportWorkspace({
             </>
           ) : (
             <div className="organization-empty">
-              <strong>先设置范围和目标</strong>
-              <span>生成预览前不会创建目录或复制文件。</span>
+              <strong>设置范围和去向后生成预览</strong>
             </div>
           )}
-          <CopyExportJobPanel
-            plan={visiblePlan?.summary ?? null}
-            planGeneration={previewGeneration}
-            jobIpcReady={copyJobIpcReady}
-          />
         </section>
-
-        <aside className="organization-detail" aria-label="所选计划项目详情">
-          <div className="organization-preview-heading">
-            <div>
-              <h2>项目详情</h2>
-              <span>{selectedItem?.sourceRelativePath ?? "选择一行查看文件映射"}</span>
-            </div>
-          </div>
-          {selectedItem ? <PlanItemDetail item={selectedItem} /> : null}
-        </aside>
       </div>
     </section>
   );
 }
 
-function Metric({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="organization-metric">
-      <span>{label}</span>
-      <strong>{value.toLocaleString()}</strong>
-    </div>
-  );
+function relativeFileName(path: string) {
+  const segments = path.split(/[\\/]/);
+  return segments[segments.length - 1] || path;
 }
 
-function TreeList({ node }: { node: OrganizationTreeNode }) {
-  return (
-    <ul>
-      <li>
-        <span className="tree-node-label">
-          <strong>{node.name || "新目录"}</strong>
-          <span>
-            {node.fileCount.toLocaleString()} 张 · {formatBytes(node.byteCount)}
-          </span>
-        </span>
-        {node.children.length > 0 ? (
-          <ul>
-            {node.children.map((child) => (
-              <li key={child.relativePath}>
-                <TreeList node={child} />
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </li>
-    </ul>
-  );
+function copyItemReason(item: OrganizationPlanV2["items"][number]) {
+  const reasons = item.issues.map(copyIssueMessage).filter((message) => message.length > 0);
+  if (item.status === "ready" && reasons.length === 0) return null;
+  const prefix =
+    item.status === "skipped" ? "按规则跳过" : item.status === "blocked" ? "无法复制" : "注意";
+  return `${prefix}：${reasons.join("；") || "此文件未通过安全检查。"}`;
 }
 
-function PlanItemDetail({ item }: { item: OrganizationPlanItemV2 }) {
-  return (
-    <>
-      <div className="path-card">
-        <strong>源文件</strong>
-        <code>{item.sourcePath}</code>
-      </div>
-      <div className="path-card">
-        <strong>复制目标</strong>
-        <code>{item.targetPath}</code>
-      </div>
-      <div className="variable-list">
-        <div>
-          <span>状态</span>
-          <code>{planItemStatusLabel(item.status)}</code>
-        </div>
-        <div>
-          <span>大小</span>
-          <code>{formatBytes(item.sourceSize)}</code>
-        </div>
-        <div>
-          <span>拍摄时间</span>
-          <code>{item.captureTime ?? "未记录"}</code>
-        </div>
-        <div>
-          <span>来源目录</span>
-          <code>{item.sourceRootPath}</code>
-        </div>
-      </div>
-      {item.issues.length > 0 ? (
-        <div className="issue-list" aria-label="此项目的问题">
-          {item.issues.map((issue, index) => (
-            <div className="organization-issue" key={`${issue.code}:${index}`}>
-              <strong>{issue.code}</strong>
-              <span>{issue.detail}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function planItemStatusLabel(status: OrganizationPlanItemV2["status"]) {
-  if (status === "ready") return "可复制";
-  if (status === "skipped") return "已跳过";
-  return "阻止";
-}
-
-function conflictPolicyLabel(policy: CopyExportConflictPolicy) {
-  const labels: Record<CopyExportConflictPolicy, string> = {
-    block: "阻止并提示",
-    skip: "跳过并列出",
-    sequence: "追加序号",
-    short_hash: "追加短标识",
+function copyIssueMessage(issue: CopyPlanIssue) {
+  if (issue.detail.trim()) return issue.detail.trim();
+  const messages: Record<string, string> = {
+    target_exists: "目标文件夹已存在；复制只会创建全新的目录。",
+    explicit_asset_missing: "所选文件已不在目录中。",
+    source_changed_since_scan: "来源文件在上次扫描后有变化，请重新扫描。",
   };
-  return labels[policy];
+  return messages[issue.code] ?? "此文件未通过安全检查。";
 }
 
-function missingTimePolicyLabel(policy: MissingCaptureTimePolicy) {
-  const labels: Record<MissingCaptureTimePolicy, string> = {
-    block: "阻止并提示",
-    preserve_original_folders: "保留原目录",
-    unknown_folder: "放入未知目录",
-    skip: "跳过并列出",
-  };
-  return labels[policy];
+function unlistedPlanIssues(plan: OrganizationPlanV2) {
+  return plan.summary.issues.filter(
+    (issue) =>
+      !plan.items.some(
+        (item) =>
+          item.issues.some((itemIssue) => itemIssue.code === issue.code) &&
+          (issue.assetId === null || item.assetId === issue.assetId),
+      ),
+  );
 }
 
 function messageFrom(reason: unknown) {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+function targetFolderName(path: string) {
+  return (
+    path
+      .replace(/[\\/]+$/, "")
+      .split(/[\\/]/)
+      .at(-1) || path
+  );
 }

@@ -33,7 +33,8 @@ use crate::models::{
 };
 use crate::semantic::{
     ANALYSIS_VERSION as SEMANTIC_ANALYSIS_VERSION, ExecutionBackend, MODEL_NAME, MODEL_VERSION,
-    ModelMetadata, SIGLIP2_ANALYSIS_VERSION, SIGLIP2_MODEL_NAME, SIGLIP2_MODEL_VERSION,
+    ModelMetadata, SIGLIP2_ANALYSIS_VERSION, SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+    SIGLIP2_LEGACY_TAXONOMY_VERSION_V6, SIGLIP2_MODEL_NAME, SIGLIP2_MODEL_VERSION,
     SemanticAnalysisOutput, TAXONOMY_VERSION, canonical_stored_label_id, canonical_subject_id,
     canonical_topic_id, known_display_name_for_label_id,
 };
@@ -4224,6 +4225,7 @@ impl Repository {
         let mut labels_by_asset = semantic_labels_for_assets(connection, &asset_ids)?;
         let mut manual_by_asset = manual_classifications_for_assets(connection, &asset_ids)?;
         let revisions_by_asset = classification_revisions_for_assets(connection, &asset_ids)?;
+        let mut auto_primary_by_asset = auto_primary_categories_for_assets(connection, &asset_ids)?;
         for item in &mut items {
             item.semantic_labels = labels_by_asset.remove(&item.id).unwrap_or_default();
             let semantic_labels = item.semantic_labels.clone();
@@ -4232,8 +4234,14 @@ impl Repository {
                 .copied()
                 .unwrap_or_default();
             let manual = manual_by_asset.remove(&item.id).unwrap_or_default();
-            item.classification =
-                resolve_effective_classification(item, revision, &semantic_labels, manual);
+            let auto_primary = auto_primary_by_asset.remove(&item.id).flatten();
+            item.classification = resolve_effective_classification(
+                item,
+                revision,
+                &semantic_labels,
+                manual,
+                auto_primary,
+            );
             apply_effective_fields(item);
         }
         Ok(FullAssetPage {
@@ -6179,27 +6187,7 @@ fn asset_filter_sql(query: &AssetQuery) -> (String, Vec<Value>) {
     if primary_filter_requested && primary_categories.is_empty() {
         clauses.push("0=1".into());
     } else if !primary_categories.is_empty() {
-        let known_topic_ids = known_topic_filter_ids();
-        let expression = effective_scalar_expression(
-            FIELD_PRIMARY_CATEGORY,
-            &format!(
-                "(SELECT sl.label FROM semantic_labels sl
-                 WHERE sl.asset_id=a.id AND sl.source_fingerprint=a.fingerprint
-                    AND sl.is_manual=0 AND sl.is_primary=1
-                    AND sl.category_group='scene'
-                    AND sl.model_name={model_name} AND sl.model_version={model_version}
-                    AND sl.analysis_version={analysis_version}
-                    AND sl.taxonomy_version={taxonomy_version}
-                    AND sl.label IN ({known_topic_ids})
-                  ORDER BY sl.similarity DESC, sl.label ASC LIMIT 1)",
-                model_name = active_model_name,
-                model_version = active_model_version,
-                analysis_version = active_analysis_version,
-                taxonomy_version = sql_literal(TAXONOMY_VERSION),
-                known_topic_ids = placeholders(known_topic_ids.len()),
-            ),
-        );
-        values.extend(known_topic_ids.into_iter().map(Value::Text));
+        let expression = primary_category_expression();
         clauses.push(format!(
             "{expression} IN ({})",
             placeholders(primary_categories.len())
@@ -6362,10 +6350,7 @@ fn asset_group_ctes(query: &AssetQuery, group_by: AssetGroupBy) -> (String, Vec<
         )"
     );
     let group_values = match group_by {
-        AssetGroupBy::PrimaryCategory => {
-            let expression = canonical_topic_case(&primary_category_expression());
-            scalar_group_values_cte(&expression)
-        }
+        AssetGroupBy::PrimaryCategory => scalar_group_values_cte(&primary_category_expression()),
         AssetGroupBy::Tone => {
             scalar_group_values_cte(&effective_scalar_expression(FIELD_TONE, "tf.tone_label"))
         }
@@ -6397,30 +6382,130 @@ fn scalar_group_values_cte(expression: &str) -> String {
 }
 
 fn primary_category_expression() -> String {
-    let known_topic_ids = known_topic_filter_ids();
+    let active_ids = active_primary_category_sql_ids();
+    let raw_manual = format!(
+        "(SELECT json_extract(mco.value_json, '$')
+         FROM manual_classification_overrides mco
+         WHERE mco.asset_id=a.id AND mco.field={})",
+        sql_literal(FIELD_PRIMARY_CATEGORY),
+    );
+    let canonical_manual = canonical_topic_case(&raw_manual);
+    let auto_expression = auto_primary_category_expression();
+    format!(
+        "CASE WHEN {raw_manual} IS NOT NULL THEN
+             CASE WHEN {canonical_manual} IN ({active_ids}) THEN {canonical_manual}
+                  ELSE 'photo_other' END
+         ELSE {auto_expression} END"
+    )
+}
+
+fn active_primary_category_sql_ids() -> String {
+    crate::topics::ACTIVE_TOPIC_IDS
+        .iter()
+        .map(|id| sql_literal(id))
+        .chain(std::iter::once(sql_literal("photo_other")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn auto_primary_category_expression() -> String {
+    let active_ids = crate::topics::ACTIVE_TOPIC_IDS
+        .iter()
+        .map(|id| sql_literal(id))
+        .collect::<Vec<_>>()
+        .join(",");
+    let compatible_profile = active_siglip2_profile_compatible_sql();
+    let v7_evidence =
+        topic_result_exists_sql_for_asset("a", SIGLIP2_ANALYSIS_VERSION, TAXONOMY_VERSION);
+    let v6_evidence = topic_result_exists_sql_for_asset(
+        "a",
+        SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+        SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+    );
+    let v7_primary =
+        topic_primary_label_sql(SIGLIP2_ANALYSIS_VERSION, TAXONOMY_VERSION, &active_ids);
+    let v6_primary = topic_primary_label_sql(
+        SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+        SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+        &active_ids,
+    );
+    let auto_expression = format!(
+        "CASE WHEN a.semantic_status='completed' AND {compatible_profile} THEN
+             CASE WHEN {v7_evidence} THEN COALESCE({v7_primary}, 'photo_other')
+                  WHEN {v6_evidence} THEN COALESCE({v6_primary}, 'photo_other')
+                  ELSE NULL END
+         ELSE NULL END"
+    );
+    auto_expression
+}
+
+fn active_siglip2_profile_compatible_sql() -> String {
     let active_model_name = active_semantic_model_sql("name", SIGLIP2_MODEL_NAME);
     let active_model_version = active_semantic_model_sql("version", SIGLIP2_MODEL_VERSION);
     let active_analysis_version =
         active_semantic_model_sql("analysis_version", SIGLIP2_ANALYSIS_VERSION);
-    let auto_expression = format!(
-        "(SELECT sl.label FROM semantic_labels sl
+    format!(
+        "({active_model_name}={model_name} AND {active_model_version}={model_version} AND {active_analysis_version} IN ({analysis_v7}, {analysis_v6}))",
+        model_name = sql_literal(SIGLIP2_MODEL_NAME),
+        model_version = sql_literal(SIGLIP2_MODEL_VERSION),
+        analysis_v7 = sql_literal(SIGLIP2_ANALYSIS_VERSION),
+        analysis_v6 = sql_literal(SIGLIP2_LEGACY_ANALYSIS_VERSION_V6),
+    )
+}
+
+fn topic_result_exists_sql_for_asset(
+    asset_alias: &str,
+    analysis_version: &str,
+    taxonomy_version: &str,
+) -> String {
+    format!(
+        "(EXISTS(SELECT 1 FROM semantic_evidence evidence
+                WHERE evidence.asset_id={asset_alias}.id
+                  AND evidence.model_name={model_name}
+                  AND evidence.model_version={model_version}
+                  AND evidence.analysis_version={analysis_version}
+                  AND evidence.taxonomy_version={taxonomy_version}
+                  AND evidence.source_fingerprint={asset_alias}.fingerprint
+                  AND evidence.category_group='topic_candidate')
+          OR EXISTS(SELECT 1 FROM semantic_labels label
+                    WHERE label.asset_id={asset_alias}.id
+                      AND label.model_name={model_name}
+                      AND label.model_version={model_version}
+                      AND label.analysis_version={analysis_version}
+                      AND label.taxonomy_version={taxonomy_version}
+                      AND label.source_fingerprint={asset_alias}.fingerprint
+                      AND label.category_group='scene' AND label.is_primary=1
+                      AND label.is_manual=0))",
+        asset_alias = asset_alias,
+        model_name = sql_literal(SIGLIP2_MODEL_NAME),
+        model_version = sql_literal(SIGLIP2_MODEL_VERSION),
+        analysis_version = sql_literal(analysis_version),
+        taxonomy_version = sql_literal(taxonomy_version),
+    )
+}
+
+fn topic_primary_label_sql(
+    analysis_version: &str,
+    taxonomy_version: &str,
+    active_ids: &str,
+) -> String {
+    let canonical_label = canonical_topic_case("sl.label");
+    format!(
+        "(SELECT {canonical_label} FROM semantic_labels sl
          WHERE sl.asset_id=a.id AND sl.source_fingerprint=a.fingerprint
            AND sl.is_manual=0 AND sl.is_primary=1
            AND sl.category_group='scene'
-           AND sl.model_name={active_model_name}
-           AND sl.model_version={active_model_version}
-           AND sl.analysis_version={active_analysis_version}
+           AND sl.model_name={model_name}
+           AND sl.model_version={model_version}
+           AND sl.analysis_version={analysis_version}
            AND sl.taxonomy_version={taxonomy_version}
-           AND sl.label IN ({known_topic_ids})
+           AND {canonical_label} IN ({active_ids})
          ORDER BY sl.similarity DESC, sl.label ASC LIMIT 1)",
-        taxonomy_version = sql_literal(TAXONOMY_VERSION),
-        known_topic_ids = known_topic_ids
-            .iter()
-            .map(|value| sql_literal(value))
-            .collect::<Vec<_>>()
-            .join(","),
-    );
-    effective_scalar_expression(FIELD_PRIMARY_CATEGORY, &auto_expression)
+        model_name = sql_literal(SIGLIP2_MODEL_NAME),
+        model_version = sql_literal(SIGLIP2_MODEL_VERSION),
+        analysis_version = sql_literal(analysis_version),
+        taxonomy_version = sql_literal(taxonomy_version),
+    )
 }
 
 fn canonical_topic_case(expression: &str) -> String {
@@ -6618,34 +6703,6 @@ fn legacy_topic_filter_aliases(canonical_id: &str) -> &'static [&'static str] {
     }
 }
 
-fn known_topic_filter_ids() -> Vec<String> {
-    let canonical_ids = [
-        "photo_portrait",
-        "photo_landscape",
-        "photo_street",
-        "photo_architecture",
-        "photo_still_life",
-        "photo_wildlife",
-        "photo_macro",
-        "photo_vehicle",
-        "photo_abstract",
-    ];
-    let mut ids = Vec::new();
-    for canonical_id in canonical_ids {
-        if canonical_topic_id(canonical_id).is_some() {
-            ids.push(canonical_id.to_owned());
-        }
-        for alias in legacy_topic_filter_aliases(canonical_id) {
-            if canonical_topic_id(alias).is_some() {
-                ids.push((*alias).to_owned());
-            }
-        }
-    }
-    ids.sort();
-    ids.dedup();
-    ids
-}
-
 fn legacy_subject_filter_aliases(canonical_id: &str) -> &'static [&'static str] {
     match canonical_id {
         "single_person" => &["person", "portrait"],
@@ -6730,8 +6787,11 @@ const MIN_COLOR_HUE_AREA: f64 = 0.04;
 const MAX_COLOR_HUE_AREA: f64 = 0.32;
 const MAX_COLOR_HUE_ANGLE_TOLERANCE: f64 = 20.0;
 const MIN_COLOR_HUE_ANGLE_TOLERANCE: f64 = 2.0;
-const MAX_ACCENT_HUE_AREA_ASSIST_RATIO: f64 = 0.25;
-const MAX_ACCENT_HUE_AREA_ASSIST: f64 = 0.04;
+const MIN_PROMINENT_HUE_AREA: f64 = 0.06;
+const MIN_PROMINENT_HUE_SALIENCY_RATIO: f64 = 1.0;
+const MIN_PROMINENT_HUE_LOCAL_CONTRAST: f64 = 0.08;
+const MIN_PROMINENT_HUE_SPATIAL_COHERENCE: f64 = 0.55;
+const MAX_PROMINENT_HUE_RANK: u8 = 2;
 const MAX_PALETTE_JSON_BYTES: usize = 16 * 1024;
 const LEGACY_DOMINANT_COLOR_AREA_FACTOR: f64 = 0.25;
 const STRICT_COLOR_HUE_MAIN_THRESHOLD: f64 = 0.8;
@@ -6761,12 +6821,12 @@ fn circular_distance(left: f64, right: f64) -> f64 {
 struct HuePaletteCandidate {
     rgb: [u8; 3],
     is_chromatic: bool,
-    rank: u8,
+    rank: Option<u8>,
     area_coverage: f64,
-    saliency_coverage: f64,
-    local_contrast: f64,
+    saliency_coverage: Option<f64>,
+    local_contrast: Option<f64>,
     chroma: f64,
-    spatial_coherence: f64,
+    spatial_coherence: Option<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6847,44 +6907,33 @@ fn color_hue_palette_matches(
                 .is_some_and(|hue| circular_distance(center, hue) <= allowed_distance)
     });
 
-    let mut known_rgb = coverage_candidates
-        .iter()
-        .map(|candidate| candidate.rgb)
-        .collect::<std::collections::HashSet<_>>();
-    let mut matched_prominent_area = 0.0;
-    for candidate in deduplicate_palette_candidates(prominent_candidates) {
-        if !known_rgb.insert(candidate.rgb) {
-            continue;
-        }
-        if candidate.is_chromatic
-            && color_hue(candidate.rgb)
-                .is_some_and(|hue| circular_distance(center, hue) <= allowed_distance)
-        {
-            let rank_weight = 1.0 - f64::from(candidate.rank.saturating_sub(1).min(4)) * 0.08;
-            let saliency_weight = 0.70 + candidate.saliency_coverage * 0.30;
-            let contrast_weight = 0.85 + candidate.local_contrast * 0.15;
-            let chroma_weight = 0.90 + (candidate.chroma / 0.22).clamp(0.0, 1.0) * 0.10;
-            let coherence_weight = 0.90 + candidate.spatial_coherence * 0.10;
-            matched_prominent_area += candidate.area_coverage
-                * rank_weight
-                * saliency_weight
-                * contrast_weight
-                * chroma_weight
-                * coherence_weight;
-        }
+    // Keep emphasis as its own candidate-based alternative; never add its
+    // weighted saliency or area to the coverage palette's measured area.
+    let accent_only_match = strictness < STRICT_COLOR_HUE_MAIN_THRESHOLD
+        && deduplicate_palette_candidates(prominent_candidates)
+            .iter()
+            .any(|candidate| {
+                candidate.is_chromatic
+                    && color_hue(candidate.rgb)
+                        .is_some_and(|hue| circular_distance(center, hue) <= allowed_distance)
+                    && prominent_hue_candidate_is_meaningful(candidate)
+            });
+
+    let structured_palette = parsed.as_ref().is_some_and(|value| {
+        value.as_object().is_some_and(|object| {
+            object.contains_key("coveragePalette") || object.contains_key("prominentPalette")
+        })
+    });
+    let area_match = matched_area_color_count > 0
+        && matched_area >= area_threshold
+        && (strictness < STRICT_COLOR_HUE_MAIN_THRESHOLD || main_color_matches);
+
+    if structured_palette {
+        return area_match || accent_only_match;
     }
 
-    let accent_assist_limit =
-        (area_threshold * MAX_ACCENT_HUE_AREA_ASSIST_RATIO * (1.0 - strictness))
-            .min(MAX_ACCENT_HUE_AREA_ASSIST * (1.0 - strictness));
-    let accent_assist =
-        (matched_prominent_area * (1.0 - strictness) * 0.25).min(accent_assist_limit);
-
     if !coverage_candidates.is_empty() {
-        let main_color_required = strictness >= STRICT_COLOR_HUE_MAIN_THRESHOLD;
-        return matched_area_color_count > 0
-            && (!main_color_required || main_color_matches)
-            && matched_area + accent_assist >= area_threshold;
+        return area_match;
     }
 
     legacy_color_hue_match(
@@ -6896,8 +6945,22 @@ fn color_hue_palette_matches(
         allowed_distance,
         area_threshold,
         strictness,
-        accent_assist,
     )
+}
+
+fn prominent_hue_candidate_is_meaningful(candidate: &HuePaletteCandidate) -> bool {
+    candidate
+        .rank
+        .is_some_and(|rank| (1..=MAX_PROMINENT_HUE_RANK).contains(&rank))
+        && candidate.area_coverage >= MIN_PROMINENT_HUE_AREA
+        && (candidate.saliency_coverage.is_some_and(|saliency| {
+            saliency >= candidate.area_coverage * MIN_PROMINENT_HUE_SALIENCY_RATIO
+        }) || candidate
+            .local_contrast
+            .is_some_and(|contrast| contrast >= MIN_PROMINENT_HUE_LOCAL_CONTRAST))
+        && candidate
+            .spatial_coherence
+            .is_some_and(|coherence| coherence >= MIN_PROMINENT_HUE_SPATIAL_COHERENCE)
 }
 
 fn parse_palette_json(palette_json: Option<&str>) -> Option<serde_json::Value> {
@@ -6954,13 +7017,13 @@ fn palette_candidate(
         rank: object
             .get("rank")
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(1)
-            .clamp(1, 5) as u8,
+            .and_then(|rank| u8::try_from(rank).ok())
+            .filter(|rank| (1..=5).contains(rank)),
         area_coverage: parsed_fraction(object.get("areaCoverage")).or(fallback_area)?,
-        saliency_coverage: parsed_fraction(object.get("saliencyCoverage")).unwrap_or(0.5),
-        local_contrast: parsed_fraction(object.get("localContrast")).unwrap_or(0.5),
+        saliency_coverage: parsed_fraction(object.get("saliencyCoverage")),
+        local_contrast: parsed_fraction(object.get("localContrast")),
         chroma,
-        spatial_coherence: parsed_fraction(object.get("spatialCoherence")).unwrap_or(0.5),
+        spatial_coherence: parsed_fraction(object.get("spatialCoherence")),
     })
 }
 
@@ -7020,18 +7083,35 @@ fn deduplicate_palette_candidates(
         {
             existing.area_coverage = existing.area_coverage.max(candidate.area_coverage);
             existing.is_chromatic &= candidate.is_chromatic;
-            existing.rank = existing.rank.min(candidate.rank);
+            existing.rank = min_optional_rank(existing.rank, candidate.rank);
             existing.saliency_coverage =
-                existing.saliency_coverage.max(candidate.saliency_coverage);
-            existing.local_contrast = existing.local_contrast.max(candidate.local_contrast);
+                max_optional_fraction(existing.saliency_coverage, candidate.saliency_coverage);
+            existing.local_contrast =
+                max_optional_fraction(existing.local_contrast, candidate.local_contrast);
             existing.chroma = existing.chroma.max(candidate.chroma);
             existing.spatial_coherence =
-                existing.spatial_coherence.max(candidate.spatial_coherence);
+                max_optional_fraction(existing.spatial_coherence, candidate.spatial_coherence);
         } else {
             deduplicated.push(candidate);
         }
     }
     deduplicated
+}
+
+fn max_optional_fraction(left: Option<f64>, right: Option<f64>) -> Option<f64> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    }
+}
+
+fn min_optional_rank(left: Option<u8>, right: Option<u8>) -> Option<u8> {
+    match (left, right) {
+        (Some(left), Some(right)) => Some(left.min(right)),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    }
 }
 
 fn color_hue(rgb: [u8; 3]) -> Option<f64> {
@@ -7062,7 +7142,6 @@ fn legacy_color_hue_match(
     allowed_distance: f64,
     area_threshold: f64,
     strictness: f64,
-    accent_assist: f64,
 ) -> bool {
     let Some(rgb) = dominant_color_rgb.and_then(parse_hex_rgb) else {
         return false;
@@ -7090,7 +7169,7 @@ fn legacy_color_hue_match(
     };
     let main_color_required = strictness >= STRICT_COLOR_HUE_MAIN_THRESHOLD;
     (!main_color_required || main_color_matches)
-        && estimated_area + accent_assist >= area_threshold
+        && estimated_area >= area_threshold
         && estimated_area > 0.0
 }
 
@@ -7218,11 +7297,14 @@ fn semantic_labels_for_asset(
     connection: &Connection,
     asset_id: i64,
 ) -> AppResult<Vec<SemanticLabelResult>> {
-    let active_model_name = active_semantic_model_sql("name", SIGLIP2_MODEL_NAME);
-    let active_model_version = active_semantic_model_sql("version", SIGLIP2_MODEL_VERSION);
-    let active_analysis_version =
-        active_semantic_model_sql("analysis_version", SIGLIP2_ANALYSIS_VERSION);
-    let semantic_taxonomy_version = sql_literal(TAXONOMY_VERSION);
+    let profile_compatible = active_siglip2_profile_compatible_sql();
+    let v6_result = topic_result_exists_sql_for_asset(
+        "a",
+        SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+        SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+    );
+    let v7_result =
+        topic_result_exists_sql_for_asset("a", SIGLIP2_ANALYSIS_VERSION, TAXONOMY_VERSION);
     let subject_model_name = sql_literal(SUBJECT_MODEL_NAME);
     let subject_model_version = sql_literal(SUBJECT_MODEL_VERSION);
     let subject_analysis_version = sql_literal(SUBJECT_ANALYSIS_VERSION);
@@ -7236,10 +7318,11 @@ fn semantic_labels_for_asset(
                     analysis_version, category_group, taxonomy_version, generated_at,
                     is_manual, is_primary, asset_id, source_fingerprint
              FROM semantic_labels
-             WHERE asset_id=?1 AND model_name={active_model_name}
-               AND model_version={active_model_version}
-               AND analysis_version={active_analysis_version}
-               AND taxonomy_version={semantic_taxonomy_version}
+             WHERE asset_id=?1 AND model_name={model_name}
+               AND model_version={model_version}
+               AND analysis_version IN ({analysis_v7}, {analysis_v6})
+               AND ((analysis_version={analysis_v7} AND taxonomy_version={taxonomy_v7})
+                    OR (analysis_version={analysis_v6} AND taxonomy_version={taxonomy_v6}))
              UNION ALL
              SELECT label, display_name, similarity, threshold, model_name, model_version,
                     analysis_version, 'subject' AS category_group, taxonomy_version,
@@ -7251,7 +7334,21 @@ fn semantic_labels_for_asset(
                AND taxonomy_version={subject_taxonomy_version}
          ) sl
          JOIN assets a ON a.id=sl.asset_id AND sl.source_fingerprint=a.fingerprint
-         ORDER BY sl.is_primary DESC, sl.similarity DESC, sl.label ASC"
+         WHERE sl.category_group='subject'
+            OR ({profile_compatible}
+                AND (sl.analysis_version={analysis_v7}
+                     OR (sl.analysis_version={analysis_v6} AND a.semantic_status='completed'
+                         AND {v6_result} AND NOT {v7_result})))
+         ORDER BY sl.is_primary DESC, sl.similarity DESC, sl.label ASC",
+        model_name = sql_literal(SIGLIP2_MODEL_NAME),
+        model_version = sql_literal(SIGLIP2_MODEL_VERSION),
+        analysis_v7 = sql_literal(SIGLIP2_ANALYSIS_VERSION),
+        analysis_v6 = sql_literal(SIGLIP2_LEGACY_ANALYSIS_VERSION_V6),
+        taxonomy_v7 = sql_literal(TAXONOMY_VERSION),
+        taxonomy_v6 = sql_literal(SIGLIP2_LEGACY_TAXONOMY_VERSION_V6),
+        profile_compatible = profile_compatible,
+        v6_result = v6_result,
+        v7_result = v7_result,
     ))?;
     let rows = statement.query_map(params![asset_id], |row| {
         let stored_label_id: String = row.get(0)?;
@@ -7297,11 +7394,14 @@ fn semantic_labels_for_assets(
     if asset_ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let active_model_name = active_semantic_model_sql("name", SIGLIP2_MODEL_NAME);
-    let active_model_version = active_semantic_model_sql("version", SIGLIP2_MODEL_VERSION);
-    let active_analysis_version =
-        active_semantic_model_sql("analysis_version", SIGLIP2_ANALYSIS_VERSION);
-    let semantic_taxonomy_version = sql_literal(TAXONOMY_VERSION);
+    let profile_compatible = active_siglip2_profile_compatible_sql();
+    let v6_result = topic_result_exists_sql_for_asset(
+        "a",
+        SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+        SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+    );
+    let v7_result =
+        topic_result_exists_sql_for_asset("a", SIGLIP2_ANALYSIS_VERSION, TAXONOMY_VERSION);
     let subject_model_name = sql_literal(SUBJECT_MODEL_NAME);
     let subject_model_version = sql_literal(SUBJECT_MODEL_VERSION);
     let subject_analysis_version = sql_literal(SUBJECT_ANALYSIS_VERSION);
@@ -7316,10 +7416,11 @@ fn semantic_labels_for_assets(
                     model_version, analysis_version, category_group, taxonomy_version,
                     generated_at, is_manual, is_primary, source_fingerprint
              FROM semantic_labels
-             WHERE asset_id IN ({ids}) AND model_name={active_model_name}
-               AND model_version={active_model_version}
-               AND analysis_version={active_analysis_version}
-               AND taxonomy_version={semantic_taxonomy_version}
+             WHERE asset_id IN ({ids}) AND model_name={model_name}
+               AND model_version={model_version}
+               AND analysis_version IN ({analysis_v7}, {analysis_v6})
+               AND ((analysis_version={analysis_v7} AND taxonomy_version={taxonomy_v7})
+                    OR (analysis_version={analysis_v6} AND taxonomy_version={taxonomy_v6}))
              UNION ALL
              SELECT asset_id, label, display_name, similarity, threshold, model_name,
                     model_version, analysis_version, 'subject' AS category_group,
@@ -7332,12 +7433,22 @@ fn semantic_labels_for_assets(
                AND taxonomy_version={subject_taxonomy_version}
          ) sl
          JOIN assets a ON a.id=sl.asset_id AND sl.source_fingerprint=a.fingerprint
+         WHERE sl.category_group='subject'
+            OR ({profile_compatible}
+                AND (sl.analysis_version={analysis_v7}
+                     OR (sl.analysis_version={analysis_v6} AND a.semantic_status='completed'
+                         AND {v6_result} AND NOT {v7_result})))
          ORDER BY sl.asset_id, sl.is_primary DESC, sl.similarity DESC, sl.label ASC",
         ids = ids,
-        active_model_name = active_model_name,
-        active_model_version = active_model_version,
-        active_analysis_version = active_analysis_version,
-        semantic_taxonomy_version = semantic_taxonomy_version,
+        model_name = sql_literal(SIGLIP2_MODEL_NAME),
+        model_version = sql_literal(SIGLIP2_MODEL_VERSION),
+        analysis_v7 = sql_literal(SIGLIP2_ANALYSIS_VERSION),
+        analysis_v6 = sql_literal(SIGLIP2_LEGACY_ANALYSIS_VERSION_V6),
+        taxonomy_v7 = sql_literal(TAXONOMY_VERSION),
+        taxonomy_v6 = sql_literal(SIGLIP2_LEGACY_TAXONOMY_VERSION_V6),
+        profile_compatible = profile_compatible,
+        v6_result = v6_result,
+        v7_result = v7_result,
         subject_model_name = subject_model_name,
         subject_model_version = subject_model_version,
         subject_analysis_version = subject_analysis_version,
@@ -7538,11 +7649,13 @@ fn effective_classification_for_asset(
     )?;
     let semantic_labels = semantic_labels_for_asset(connection, asset.id)?;
     let manual = manual_classification_for_asset(connection, asset.id)?;
+    let auto_primary = auto_primary_category_for_asset(connection, asset.id)?;
     Ok(resolve_effective_classification(
         asset,
         revision,
         &semantic_labels,
         manual,
+        auto_primary,
     ))
 }
 
@@ -7551,16 +7664,10 @@ fn resolve_effective_classification(
     revision: i64,
     semantic_labels: &[SemanticLabelResult],
     manual: ManualClassification,
+    projected_auto_primary_category: Option<String>,
 ) -> EffectiveClassification {
     let auto = AutoClassification {
-        primary_category: semantic_labels
-            .iter()
-            .find(|label| label.category_group == "scene" && label.is_primary)
-            .map(|label| {
-                canonical_topic_id(&label.label_id)
-                    .unwrap_or(&label.label_id)
-                    .to_owned()
-            }),
+        primary_category: projected_auto_primary_category,
         auxiliary_tags: semantic_labels
             .iter()
             .filter(|label| label.category_group == "subject" && !label.is_primary)
@@ -7574,7 +7681,57 @@ fn resolve_effective_classification(
         dominant_color_categories: dominant_color_categories_for_asset(asset),
         saturation_level: asset.saturation_label.clone(),
     };
-    resolve_classification(revision, auto, manual)
+    let mut classification = resolve_classification(revision, auto, manual);
+    classification.primary_category.effective = classification
+        .primary_category
+        .manual
+        .as_deref()
+        .map(project_primary_category_id)
+        .or_else(|| classification.primary_category.auto.clone());
+    classification
+}
+
+fn project_primary_category_id(label_id: &str) -> String {
+    if crate::topics::is_active_topic_id(label_id) || label_id == "photo_other" {
+        label_id.to_owned()
+    } else {
+        "photo_other".to_owned()
+    }
+}
+
+fn auto_primary_category_for_asset(
+    connection: &Connection,
+    asset_id: i64,
+) -> AppResult<Option<String>> {
+    let expression = auto_primary_category_expression();
+    connection
+        .query_row(
+            &format!("SELECT {expression} FROM assets a WHERE a.id=?1"),
+            [asset_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map(|value| value.flatten())
+        .map_err(AppError::from)
+}
+
+fn auto_primary_categories_for_assets(
+    connection: &Connection,
+    asset_ids: &[i64],
+) -> AppResult<HashMap<i64, Option<String>>> {
+    let mut result = HashMap::with_capacity(asset_ids.len());
+    for batch in asset_ids.chunks(SQLITE_IN_QUERY_BATCH_SIZE) {
+        let ids = placeholders(batch.len());
+        let expression = auto_primary_category_expression();
+        let mut statement = connection.prepare(&format!(
+            "SELECT a.id, {expression} FROM assets a WHERE a.id IN ({ids})"
+        ))?;
+        let rows = statement.query_map(params_from_iter(batch.iter()), |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
+        result.extend(rows.collect::<Result<Vec<_>, _>>()?);
+    }
+    Ok(result)
 }
 
 fn manual_classification_for_asset(
@@ -8567,6 +8724,7 @@ fn rebuild_library_hierarchy(transaction: &Transaction<'_>) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::{Rgba, RgbaImage};
 
     fn lookup_opt_tempdir() -> tempfile::TempDir {
         let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -8707,6 +8865,131 @@ mod tests {
     }
 
     #[test]
+    fn extracted_small_color_block_matches_default_query_but_not_strict_query() {
+        let mut image = RgbaImage::from_pixel(64, 64, Rgba([55, 107, 181, 255]));
+        for y in 22..42 {
+            for x in 22..42 {
+                image.put_pixel(x, y, Rgba([232, 58, 47, 255]));
+            }
+        }
+        let features = crate::imaging::analyze_rgba(&image);
+        let palette: ColorPalette =
+            serde_json::from_str(&features.dominant_colors_json).expect("generated palette");
+        let red_accent = palette
+            .prominent_palette
+            .iter()
+            .find(|candidate| candidate.category == "red")
+            .expect("red accent in generated prominence palette");
+        assert_eq!(red_accent.rank, 2);
+        assert!((red_accent.area_coverage - 0.09765625).abs() < 1e-9);
+        assert!(red_accent.saliency_coverage >= red_accent.area_coverage);
+        assert!(red_accent.spatial_coherence >= MIN_PROMINENT_HUE_SPATIAL_COHERENCE);
+        assert_eq!(features.dominant_color_category, "blue");
+
+        let mut tiny_image = RgbaImage::from_pixel(64, 64, Rgba([55, 107, 181, 255]));
+        for y in 29..36 {
+            for x in 29..35 {
+                tiny_image.put_pixel(x, y, Rgba([232, 58, 47, 255]));
+            }
+        }
+        let tiny = crate::imaging::analyze_rgba(&tiny_image);
+        assert!(!color_hue_palette_matches(
+            Some(&tiny.dominant_colors_json),
+            Some(&tiny.hue_histogram_json),
+            Some(&tiny.dominant_color_rgb),
+            Some(tiny.dominant_color_coverage),
+            Some(&tiny.dominant_color_category),
+            Some(0.0),
+            Some(30.0),
+            Some(0.5),
+        ));
+
+        let mut noise_image = RgbaImage::from_pixel(64, 64, Rgba([55, 107, 181, 255]));
+        for y in (0..64).step_by(3) {
+            for x in (0..64).step_by(3) {
+                noise_image.put_pixel(x, y, Rgba([232, 58, 47, 255]));
+            }
+        }
+        let noise = crate::imaging::analyze_rgba(&noise_image);
+        let noise_palette: ColorPalette =
+            serde_json::from_str(&noise.dominant_colors_json).expect("generated noise palette");
+        let noise_red_area = noise_palette
+            .coverage_palette
+            .iter()
+            .find(|candidate| candidate.category == "red")
+            .expect("red noise remains in the area palette");
+        assert!(noise_red_area.area_coverage >= 0.10);
+        assert!(
+            noise_palette
+                .prominent_palette
+                .iter()
+                .filter(|candidate| candidate.category == "red")
+                .all(|candidate| candidate.spatial_coherence < MIN_PROMINENT_HUE_SPATIAL_COHERENCE)
+        );
+        assert!(!color_hue_palette_matches(
+            Some(&noise.dominant_colors_json),
+            Some(&noise.hue_histogram_json),
+            Some(&noise.dominant_color_rgb),
+            Some(noise.dominant_color_coverage),
+            Some(&noise.dominant_color_category),
+            Some(0.0),
+            Some(30.0),
+            Some(0.5),
+        ));
+
+        let temp = tempfile::tempdir().expect("test-owned database directory");
+        let repository = Repository::new(temp.path().join("database.sqlite3"));
+        repository.initialize().expect("initialize");
+        let (library_id, asset_id) = seed_classifiable_asset(&repository, "generated-red-accent");
+        repository
+            .open()
+            .expect("open generated palette database")
+            .execute(
+                "UPDATE color_features
+                 SET dominant_color_rgb=?1, dominant_color_category=?2,
+                     dominant_colors_json=?3, hue_histogram_json=?4,
+                     dominant_color_coverage=?5
+                 WHERE asset_id=?6",
+                params![
+                    features.dominant_color_rgb,
+                    features.dominant_color_category,
+                    features.dominant_colors_json,
+                    features.hue_histogram_json,
+                    features.dominant_color_coverage,
+                    asset_id,
+                ],
+            )
+            .expect("store generated palette");
+
+        let list_at_strictness = |strictness| {
+            repository
+                .list_assets(
+                    library_id,
+                    AssetSortField::FileName,
+                    SortDirection::Asc,
+                    1,
+                    10,
+                    &AssetFilter {
+                        color_hue_center: Some(0.0),
+                        color_hue_width: Some(30.0),
+                        color_hue_strictness: Some(strictness),
+                        ..AssetFilter::default()
+                    },
+                )
+                .expect("query extracted color palette")
+        };
+
+        let balanced = list_at_strictness(0.5);
+        assert_eq!(balanced.total, 1);
+        assert_eq!(balanced.items.len(), 1);
+        assert_eq!(balanced.items[0].id, asset_id);
+
+        let strict = list_at_strictness(0.8);
+        assert_eq!(strict.total, 0);
+        assert!(strict.items.is_empty());
+    }
+
+    #[test]
     fn palette_hue_uses_continuous_rgb_to_separate_red_and_blue() {
         assert!(matches_palette(
             vec![hue_candidate("#E83A2F", 0.62)],
@@ -8815,7 +9098,7 @@ mod tests {
     }
 
     #[test]
-    fn visibly_small_high_contrast_color_matches_at_a_reasonable_strictness() {
+    fn visibly_small_high_contrast_color_matches_below_balanced_area_threshold() {
         assert!(matches_palette(
             vec![
                 hue_candidate("#E83A2F", 0.12),
@@ -8824,7 +9107,7 @@ mod tests {
             vec![hue_candidate("#E83A2F", 0.12)],
             0.0,
             15.0,
-            0.25,
+            0.5,
         ));
     }
 
@@ -8868,7 +9151,7 @@ mod tests {
             1.0,
         ));
 
-        let repeated_accents = vec![hue_candidate("#EF4A35", 0.40); 8];
+        let repeated_accents = vec![hue_candidate("#EF4A35", 0.01); 8];
         assert!(!matches_palette(
             vec![hue_candidate("#E83A2F", 0.05)],
             repeated_accents,
@@ -8879,43 +9162,72 @@ mod tests {
     }
 
     #[test]
-    fn prominent_palette_is_capped_assistance_and_never_replaces_area_colors() {
+    fn prominent_palette_uses_actual_area_and_saliency_or_contrast_evidence() {
+        let blue_background = vec![hue_candidate("#376BB5", 0.90)];
         assert!(matches_palette(
-            vec![hue_candidate("#E83A2F", 0.07)],
-            vec![
-                hue_candidate("#EF4A35", 0.40),
-                hue_candidate("#D9362A", 0.40),
-            ],
+            blue_background.clone(),
+            vec![hue_candidate("#E83A2F", 0.10)],
             0.0,
             30.0,
-            0.0,
+            0.5,
         ));
+
+        let mut low_salience = hue_candidate("#E83A2F", 0.10);
+        low_salience["saliencyCoverage"] = serde_json::json!(0.05);
+        low_salience["localContrast"] = serde_json::json!(0.04);
         assert!(!matches_palette(
-            vec![hue_candidate("#376BB5", 0.70)],
-            vec![hue_candidate("#E83A2F", 0.30)],
+            blue_background.clone(),
+            vec![low_salience],
             0.0,
             30.0,
+            0.5,
+        ));
+
+        let mut incoherent = hue_candidate("#E83A2F", 0.10);
+        incoherent["spatialCoherence"] = serde_json::json!(0.3);
+        assert!(!matches_palette(
+            blue_background,
+            vec![incoherent],
             0.0,
+            30.0,
+            0.5,
         ));
     }
 
     #[test]
-    fn current_palette_never_falls_back_to_histogram_when_coverage_colors_miss() {
-        let palette = serde_json::json!({
-            "coveragePalette": [hue_candidate("#376BB5", 0.70)],
-            "prominentPalette": [hue_candidate("#E83A2F", 0.30)]
-        })
-        .to_string();
-        assert!(!color_hue_palette_matches(
-            Some(&palette),
-            Some("[100,0,0,0,0,0,0,0,0,0,0,0]"),
-            Some("#E83A2F"),
-            Some(0.60),
-            Some("red"),
-            Some(0.0),
-            Some(30.0),
-            Some(0.0),
-        ));
+    fn current_palette_requires_prominent_evidence_without_histogram_fallback() {
+        let mut legacy_accent = hue_candidate("#E83A2F", 0.10);
+        let legacy_accent_object = legacy_accent.as_object_mut().expect("candidate object");
+        legacy_accent_object.remove("saliencyCoverage");
+        legacy_accent_object.remove("localContrast");
+        legacy_accent_object.remove("spatialCoherence");
+        let mut missing_rank = hue_candidate("#E83A2F", 0.10);
+        missing_rank
+            .as_object_mut()
+            .expect("candidate object")
+            .remove("rank");
+        let mut zero_rank = hue_candidate("#E83A2F", 0.10);
+        zero_rank["rank"] = serde_json::json!(0);
+        let mut out_of_range_rank = hue_candidate("#E83A2F", 0.10);
+        out_of_range_rank["rank"] = serde_json::json!(3);
+
+        for legacy_accent in [legacy_accent, missing_rank, zero_rank, out_of_range_rank] {
+            let palette = serde_json::json!({
+                "coveragePalette": [hue_candidate("#376BB5", 0.70)],
+                "prominentPalette": [legacy_accent]
+            })
+            .to_string();
+            assert!(!color_hue_palette_matches(
+                Some(&palette),
+                Some("[100,0,0,0,0,0,0,0,0,0,0,0]"),
+                Some("#E83A2F"),
+                Some(0.60),
+                Some("red"),
+                Some(0.0),
+                Some(30.0),
+                Some(0.5),
+            ));
+        }
     }
 
     #[test]
@@ -9829,9 +10141,9 @@ mod tests {
                     "INSERT INTO assets(
                         library_id, asset_identity_key, absolute_path, relative_path, file_name,
                         extension, file_size, modified_at, fingerprint, file_status, scan_status,
-                        analysis_status, first_seen_at, last_seen_at
+                        analysis_status, semantic_status, first_seen_at, last_seen_at
                      ) VALUES(?1, ?2, ?3, ?4, ?4, 'jpg', 42, 123, ?5, 'present', 'indexed',
-                              'completed', ?6, ?6)",
+                              'completed', 'completed', ?6, ?6)",
                     params![
                         library_id,
                         identity_key(Path::new(&absolute_path)),
@@ -10667,10 +10979,10 @@ mod tests {
                 "INSERT INTO assets(
                     library_id, asset_identity_key, absolute_path, relative_path, file_name,
                     extension, file_size, modified_at, fingerprint, width, height, orientation,
-                    file_status, scan_status, analysis_status, first_seen_at, last_seen_at,
-                    last_seen_scan
+                    file_status, scan_status, analysis_status, semantic_status,
+                    first_seen_at, last_seen_at, last_seen_scan
                  ) VALUES(?1, ?2, ?3, 'photo.jpg', 'photo.jpg', 'jpg', 100, 1, ?4,
-                          1000, 800, 1, 'present', 'indexed', 'completed', ?5, ?5, 1)",
+                          1000, 800, 1, 'present', 'indexed', 'completed', 'completed', ?5, ?5, 1)",
                 params![
                     library_id,
                     identity_key(Path::new(&absolute_path)),
@@ -10753,6 +11065,96 @@ mod tests {
             )
             .expect("finish seed library");
         (library_id, asset_id)
+    }
+
+    fn insert_topic_projection_asset(
+        connection: &Connection,
+        library_id: i64,
+        file_name: &str,
+        fingerprint: &str,
+        semantic_status: &str,
+    ) -> i64 {
+        let absolute_path = format!(r"C:\fixtures\topic-projection\{file_name}");
+        connection
+            .execute(
+                "INSERT INTO assets(
+                    library_id, asset_identity_key, absolute_path, relative_path, file_name,
+                    extension, file_size, modified_at, fingerprint, file_status, scan_status,
+                    analysis_status, semantic_status, first_seen_at, last_seen_at
+                 ) VALUES(?1, ?2, ?3, ?4, ?4, 'jpg', 42, 123, ?5, 'present', 'indexed',
+                          'completed', ?6, '2026-08-10T00:00:00Z', '2026-08-10T00:00:00Z')",
+                params![
+                    library_id,
+                    identity_key(Path::new(&absolute_path)),
+                    absolute_path,
+                    file_name,
+                    fingerprint,
+                    semantic_status,
+                ],
+            )
+            .expect("insert topic projection fixture asset");
+        connection.last_insert_rowid()
+    }
+
+    fn insert_topic_projection_primary_label(
+        connection: &Connection,
+        asset_id: i64,
+        label_id: &str,
+        analysis_version: &str,
+        taxonomy_version: &str,
+        source_fingerprint: &str,
+        is_manual: bool,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO semantic_labels(
+                    asset_id, label, display_name, similarity, threshold, model_name,
+                    model_version, analysis_version, taxonomy_version, category_group,
+                    generated_at, source_fingerprint, is_primary, is_manual
+                 ) VALUES(?1, ?2, ?2, 0.95, 0.2, ?3, ?4, ?5, ?6, 'scene', ?7, ?8, 1, ?9)",
+                params![
+                    asset_id,
+                    label_id,
+                    SIGLIP2_MODEL_NAME,
+                    SIGLIP2_MODEL_VERSION,
+                    analysis_version,
+                    taxonomy_version,
+                    now(),
+                    source_fingerprint,
+                    i64::from(is_manual),
+                ],
+            )
+            .expect("insert topic projection primary label");
+    }
+
+    fn insert_topic_projection_evidence(
+        connection: &Connection,
+        asset_id: i64,
+        analysis_version: &str,
+        taxonomy_version: &str,
+        source_fingerprint: &str,
+        label_id: &str,
+    ) {
+        connection
+            .execute(
+                "INSERT INTO semantic_evidence(
+                    asset_id, model_name, model_version, analysis_version, taxonomy_version,
+                    source_fingerprint, rank, label, display_name, similarity,
+                    category_group, generated_at
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7, 0.95,
+                          'topic_candidate', ?8)",
+                params![
+                    asset_id,
+                    SIGLIP2_MODEL_NAME,
+                    SIGLIP2_MODEL_VERSION,
+                    analysis_version,
+                    taxonomy_version,
+                    source_fingerprint,
+                    label_id,
+                    now(),
+                ],
+            )
+            .expect("insert topic projection evidence");
     }
 
     #[test]
@@ -11329,9 +11731,9 @@ mod tests {
             .update_classification_override(
                 asset_id,
                 FIELD_PRIMARY_CATEGORY,
-                Some(serde_json::json!("architecture")),
+                Some(serde_json::json!("photo_other")),
             )
-            .expect("primary override");
+            .expect("other primary override");
         assert_eq!(
             detail
                 .asset
@@ -11339,7 +11741,7 @@ mod tests {
                 .primary_category
                 .manual
                 .as_deref(),
-            Some("photo_architecture")
+            Some("photo_other")
         );
         assert_eq!(
             detail
@@ -11348,7 +11750,7 @@ mod tests {
                 .primary_category
                 .effective
                 .as_deref(),
-            Some("photo_architecture")
+            Some("photo_other")
         );
 
         let _detail = repository
@@ -11386,7 +11788,7 @@ mod tests {
                 1,
                 100,
                 &AssetFilter {
-                    primary_categories: vec!["architecture".into()],
+                    primary_categories: vec!["photo_other".into()],
                     auxiliary_tags: vec!["favorite".into()],
                     color_categories: vec!["orange".into()],
                     ..AssetFilter::default()
@@ -11418,7 +11820,7 @@ mod tests {
                 .primary_category
                 .effective
                 .as_deref(),
-            Some("photo_architecture")
+            Some("photo_other")
         );
 
         let restored = repository
@@ -11442,7 +11844,7 @@ mod tests {
                 .batch_update_classification(
                     &[asset_id, second_asset_id],
                     FIELD_PRIMARY_CATEGORY,
-                    serde_json::json!("product"),
+                    serde_json::json!("photo_still_life"),
                 )
                 .expect("batch primary override"),
             2
@@ -11461,7 +11863,440 @@ mod tests {
     }
 
     #[test]
-    fn completed_without_current_scene_stays_unclassified_and_is_not_filterable() {
+    fn compatible_v6_label_only_history_projects_active_and_retired_topics_consistently() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let repository = Repository::new(temp.path().join("database.sqlite3"));
+        repository.initialize().expect("initialize");
+        let (library_id, _) = repository
+            .begin_scan("C:\\fixtures\\topic-projection", "topic-projection")
+            .expect("begin projection fixture library");
+        let connection = repository.open().expect("open projection fixture");
+        let active_id = insert_topic_projection_asset(
+            &connection,
+            library_id,
+            "active.jpg",
+            "topic-projection-active",
+            "completed",
+        );
+        let retired_id = insert_topic_projection_asset(
+            &connection,
+            library_id,
+            "retired.jpg",
+            "topic-projection-retired",
+            "completed",
+        );
+        insert_topic_projection_primary_label(
+            &connection,
+            active_id,
+            "photo_landscape",
+            SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+            SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+            "topic-projection-active",
+            false,
+        );
+        insert_topic_projection_primary_label(
+            &connection,
+            retired_id,
+            "photo_architecture",
+            SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+            SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+            "topic-projection-retired",
+            false,
+        );
+        connection
+            .execute(
+                "UPDATE libraries SET status='ready' WHERE id=?1",
+                [library_id],
+            )
+            .expect("finish fixture library");
+        drop(connection);
+
+        let active = repository
+            .get_asset_detail(active_id)
+            .expect("read active v6 history");
+        assert_eq!(
+            active.asset.classification.primary_category.auto.as_deref(),
+            Some("photo_landscape")
+        );
+        assert_eq!(
+            active
+                .asset
+                .semantic_labels
+                .iter()
+                .find(|label| label.is_primary)
+                .map(|label| label.analysis_version.as_str()),
+            Some(SIGLIP2_LEGACY_ANALYSIS_VERSION_V6)
+        );
+        assert_eq!(
+            active
+                .asset
+                .semantic_labels
+                .iter()
+                .find(|label| label.is_primary)
+                .map(|label| label.taxonomy_version.as_str()),
+            Some(SIGLIP2_LEGACY_TAXONOMY_VERSION_V6)
+        );
+
+        let retired = repository
+            .get_asset_detail(retired_id)
+            .expect("read retired v6 history");
+        assert_eq!(
+            retired
+                .asset
+                .classification
+                .primary_category
+                .auto
+                .as_deref(),
+            Some("photo_other")
+        );
+        assert!(
+            retired
+                .asset
+                .semantic_labels
+                .iter()
+                .any(|label| label.label_id == "photo_architecture")
+        );
+        assert!(
+            !retired
+                .asset
+                .semantic_labels
+                .iter()
+                .any(|label| label.label_id == "photo_other")
+        );
+
+        let landscape_filter = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                20,
+                &AssetFilter {
+                    primary_categories: vec!["photo_landscape".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("filter active v6 primary");
+        assert_eq!(landscape_filter.total, 1);
+        let other_filter = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                20,
+                &AssetFilter {
+                    primary_categories: vec!["photo_other".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("filter retired v6 primary projection");
+        assert_eq!(other_filter.total, 1);
+        let retired_filter = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                20,
+                &AssetFilter {
+                    primary_categories: vec!["photo_architecture".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("retired category filter has no independent result");
+        assert_eq!(retired_filter.total, 0);
+
+        let groups = repository
+            .list_semantic_groups(library_id)
+            .expect("list projected semantic groups");
+        assert!(
+            groups
+                .iter()
+                .any(|group| group.label_id == "photo_other" && group.asset_count == 1)
+        );
+        assert!(
+            groups
+                .iter()
+                .any(|group| group.label_id == "photo_landscape" && group.asset_count == 1)
+        );
+
+        let query = AssetQuery {
+            version: ASSET_QUERY_VERSION,
+            root: AssetQueryRoot::All,
+            include_descendants: true,
+            filter: AssetFilter::default(),
+            sort: AssetSortField::FileName,
+            direction: SortDirection::Asc,
+            page: 1,
+            page_size: 20,
+        };
+        let category_groups = repository
+            .query_asset_groups(&query, AssetGroupBy::PrimaryCategory, 1, 20)
+            .expect("group projected primary categories");
+        assert_eq!(category_groups.global_unique_total, 2);
+        assert_eq!(category_groups.group_count, 2);
+        assert!(
+            category_groups
+                .groups
+                .iter()
+                .any(|group| group.key == "photo_other" && group.unique_count == 1)
+        );
+
+        let export_source = repository
+            .list_assets_for_organization(
+                library_id,
+                &AssetFilter {
+                    primary_categories: vec!["photo_other".into()],
+                    ..AssetFilter::default()
+                },
+                None,
+            )
+            .expect("list organization/export source assets");
+        assert_eq!(export_source.len(), 1);
+        assert_eq!(
+            export_source[0]
+                .classification
+                .primary_category
+                .effective
+                .as_deref(),
+            Some("photo_other")
+        );
+    }
+
+    #[test]
+    fn fallback_requires_completed_compatible_topic_results_and_other_is_manual_anytime() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let repository = Repository::new(temp.path().join("database.sqlite3"));
+        repository.initialize().expect("initialize");
+        let (library_id, _) = repository
+            .begin_scan("C:\\fixtures\\fallback-state", "fallback-state")
+            .expect("begin fallback fixture library");
+        let connection = repository.open().expect("open fallback fixture");
+        let asset_id = insert_topic_projection_asset(
+            &connection,
+            library_id,
+            "fallback.jpg",
+            "fallback-current-fingerprint",
+            "not_analyzed",
+        );
+        insert_topic_projection_evidence(
+            &connection,
+            asset_id,
+            SIGLIP2_ANALYSIS_VERSION,
+            TAXONOMY_VERSION,
+            "fallback-current-fingerprint",
+            "photo_architecture",
+        );
+        connection
+            .execute(
+                "UPDATE libraries SET status='ready' WHERE id=?1",
+                [library_id],
+            )
+            .expect("finish fallback fixture library");
+        drop(connection);
+
+        for status in ["not_analyzed", "queued", "running", "failed"] {
+            repository
+                .open()
+                .expect("open status updater")
+                .execute(
+                    "UPDATE assets SET semantic_status=?1 WHERE id=?2",
+                    params![status, asset_id],
+                )
+                .expect("update semantic status");
+            let detail = repository
+                .get_asset_detail(asset_id)
+                .expect("read noncompleted status");
+            assert_eq!(detail.asset.semantic_status, status);
+            assert_eq!(detail.asset.classification.primary_category.auto, None);
+            assert_eq!(detail.asset.classification.primary_category.effective, None);
+        }
+
+        repository
+            .open()
+            .expect("open completed status updater")
+            .execute(
+                "UPDATE assets SET semantic_status='completed' WHERE id=?1",
+                [asset_id],
+            )
+            .expect("mark completed");
+        let completed = repository
+            .get_asset_detail(asset_id)
+            .expect("read completed fallback");
+        assert_eq!(
+            completed
+                .asset
+                .classification
+                .primary_category
+                .auto
+                .as_deref(),
+            Some("photo_other")
+        );
+
+        let connection = repository.open().expect("open disabled-profile fixture");
+        connection
+            .execute(
+                "INSERT INTO semantic_models(
+                    name, version, analysis_version, license, source_url, model_sha256,
+                    tokenizer_sha256, model_path, tokenizer_path, execution_backend,
+                    installed_at, is_active
+                 ) VALUES(?1, ?2, ?3, 'Apache-2.0', 'fixture', 'hash', 'hash',
+                          'fixture-model', 'fixture-tokenizer', 'cpu', ?4, 1)",
+                params![
+                    crate::semantic::SIGLIP2_SO400M14_384_MODEL_NAME,
+                    crate::semantic::SIGLIP2_SO400M14_384_MODEL_VERSION,
+                    crate::semantic::SIGLIP2_SO400M14_384_ANALYSIS_VERSION,
+                    now(),
+                ],
+            )
+            .expect("set profile with primary labels disabled");
+        drop(connection);
+        let disabled = repository
+            .get_asset_detail(asset_id)
+            .expect("read disabled topic profile");
+        assert_eq!(disabled.asset.classification.primary_category.auto, None);
+        assert_eq!(
+            disabled.asset.classification.primary_category.effective,
+            None
+        );
+
+        repository
+            .open()
+            .expect("open failed state updater")
+            .execute(
+                "UPDATE assets SET semantic_status='failed' WHERE id=?1",
+                [asset_id],
+            )
+            .expect("mark disabled analysis failed");
+        let manual_other = repository
+            .update_classification_override(
+                asset_id,
+                FIELD_PRIMARY_CATEGORY,
+                Some(serde_json::json!("photo_other")),
+            )
+            .expect("manual other remains valid while automatic analysis is unavailable");
+        assert_eq!(
+            manual_other.asset.classification.primary_category.auto,
+            None
+        );
+        assert_eq!(
+            manual_other
+                .asset
+                .classification
+                .primary_category
+                .effective
+                .as_deref(),
+            Some("photo_other")
+        );
+        assert_eq!(
+            manual_other.asset.classification.primary_category.source,
+            crate::classification::ClassificationSource::Manual
+        );
+    }
+
+    #[test]
+    fn historical_manual_retired_category_keeps_raw_id_and_projects_effective_other() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let repository = Repository::new(temp.path().join("database.sqlite3"));
+        repository.initialize().expect("initialize");
+        let (library_id, asset_id) =
+            seed_classifiable_asset(&repository, "manual-retired-projection");
+        let connection = repository.open().expect("open manual projection fixture");
+        connection
+            .execute(
+                "INSERT INTO manual_classification_overrides(
+                    asset_id, field, value_json, updated_at
+                 ) VALUES(?1, ?2, ?3, ?4)",
+                params![
+                    asset_id,
+                    FIELD_PRIMARY_CATEGORY,
+                    serde_json::json!("photo_abstract").to_string(),
+                    now(),
+                ],
+            )
+            .expect("insert historic retired manual primary");
+        drop(connection);
+
+        let detail = repository
+            .get_asset_detail(asset_id)
+            .expect("read historic manual primary");
+        assert_eq!(
+            detail.asset.classification.primary_category.auto.as_deref(),
+            Some("photo_landscape")
+        );
+        assert_eq!(
+            detail
+                .asset
+                .classification
+                .primary_category
+                .manual
+                .as_deref(),
+            Some("photo_abstract")
+        );
+        assert_eq!(
+            detail
+                .asset
+                .classification
+                .primary_category
+                .effective
+                .as_deref(),
+            Some("photo_other")
+        );
+        assert_eq!(
+            detail.asset.classification.primary_category.source,
+            crate::classification::ClassificationSource::Manual
+        );
+        assert!(
+            repository
+                .update_classification_override(
+                    asset_id,
+                    FIELD_PRIMARY_CATEGORY,
+                    Some(serde_json::json!("photo_macro")),
+                )
+                .is_err()
+        );
+
+        let other_filter = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                20,
+                &AssetFilter {
+                    primary_categories: vec!["photo_other".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("filter retired manual as other");
+        assert_eq!(other_filter.total, 1);
+        let abstract_filter = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                20,
+                &AssetFilter {
+                    primary_categories: vec!["photo_abstract".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("retired manual filter is empty");
+        assert_eq!(abstract_filter.total, 0);
+        let groups = repository
+            .list_semantic_groups(library_id)
+            .expect("list manual primary group");
+        assert!(
+            groups
+                .iter()
+                .any(|group| group.label_id == "photo_other" && group.asset_count == 1)
+        );
+    }
+
+    #[test]
+    fn completed_without_active_primary_projects_other_from_compatible_evidence() {
         let temp = tempfile::tempdir().expect("temp dir");
         let repository = Repository::new(temp.path().join("database.sqlite3"));
         repository.initialize().expect("initialize");
@@ -11493,13 +12328,31 @@ mod tests {
                 ],
             )
             .expect("seed stale taxonomy label");
+        connection
+            .execute(
+                "INSERT INTO semantic_evidence(
+                    asset_id, model_name, model_version, analysis_version, taxonomy_version,
+                    source_fingerprint, rank, label, display_name, similarity,
+                    category_group, generated_at
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, 'fingerprint-unknown', 0,
+                          'photo_architecture', '建筑', 0.99, 'topic_candidate', ?6)",
+                params![
+                    asset_id,
+                    SIGLIP2_MODEL_NAME,
+                    SIGLIP2_MODEL_VERSION,
+                    SIGLIP2_ANALYSIS_VERSION,
+                    TAXONOMY_VERSION,
+                    now()
+                ],
+            )
+            .expect("seed compatible successful analysis evidence");
         let detail = repository
             .get_asset_detail(asset_id)
-            .expect("load unclassified detail");
+            .expect("load other-projected detail");
         assert!(detail.asset.semantic_labels.is_empty());
         assert_eq!(
             detail.asset.classification.primary_category.auto.as_deref(),
-            None
+            Some("photo_other")
         );
         assert_eq!(
             detail
@@ -11508,7 +12361,7 @@ mod tests {
                 .primary_category
                 .effective
                 .as_deref(),
-            None
+            Some("photo_other")
         );
 
         let abstract_filter = repository
@@ -11523,8 +12376,22 @@ mod tests {
                     ..AssetFilter::default()
                 },
             )
-            .expect("filter unclassified asset");
+            .expect("retired category filter is empty");
         assert_eq!(abstract_filter.total, 0);
+        let other_filter = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                100,
+                &AssetFilter {
+                    primary_categories: vec!["photo_other".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("filter effective other category");
+        assert_eq!(other_filter.total, 1);
         let groups = repository
             .list_semantic_groups(library_id)
             .expect("list semantic groups");
@@ -11532,6 +12399,155 @@ mod tests {
             !groups
                 .iter()
                 .any(|group| group.label_id == "photo_abstract")
+        );
+        assert!(
+            groups
+                .iter()
+                .any(|group| group.label_id == "photo_other" && group.asset_count == 1)
+        );
+    }
+
+    #[test]
+    fn organization_plan_uses_projected_other_and_keeps_pending_semantic_missing() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let source_root = temp.path().join("source");
+        std::fs::create_dir(&source_root).expect("create fixture source root");
+        let target_root = temp.path().join("organization-output");
+        let repository = Repository::new(temp.path().join("database.sqlite3"));
+        repository.initialize().expect("initialize");
+        let (library_id, _) = repository
+            .begin_scan(
+                &source_root.to_string_lossy(),
+                "organization-topic-projection",
+            )
+            .expect("begin organization projection fixture");
+        let connection = repository.open().expect("open projection database");
+        let other_id = insert_topic_projection_asset(
+            &connection,
+            library_id,
+            "retired.jpg",
+            "organization-retired-fingerprint",
+            "completed",
+        );
+        let pending_id = insert_topic_projection_asset(
+            &connection,
+            library_id,
+            "pending.jpg",
+            "organization-pending-fingerprint",
+            "pending",
+        );
+        for (asset_id, file_name) in [(other_id, "retired.jpg"), (pending_id, "pending.jpg")] {
+            let path = source_root.join(file_name);
+            std::fs::write(&path, b"test-owned image fixture").expect("write fixture file");
+            connection
+                .execute(
+                    "UPDATE assets SET absolute_path=?1, asset_identity_key=?2 WHERE id=?3",
+                    params![path.to_string_lossy(), identity_key(&path), asset_id,],
+                )
+                .expect("point fixture asset at test-owned file");
+        }
+        insert_topic_projection_primary_label(
+            &connection,
+            other_id,
+            "photo_architecture",
+            SIGLIP2_LEGACY_ANALYSIS_VERSION_V6,
+            SIGLIP2_LEGACY_TAXONOMY_VERSION_V6,
+            "organization-retired-fingerprint",
+            false,
+        );
+        connection
+            .execute(
+                "UPDATE libraries SET status='ready' WHERE id=?1",
+                [library_id],
+            )
+            .expect("finish organization projection fixture");
+        drop(connection);
+
+        let query = AssetQuery {
+            version: ASSET_QUERY_VERSION,
+            root: AssetQueryRoot::Source { library_id },
+            include_descendants: false,
+            filter: AssetFilter::default(),
+            sort: AssetSortField::FileName,
+            direction: SortDirection::Asc,
+            page: 1,
+            page_size: 20,
+        };
+        let assets = repository
+            .list_assets_for_query(&query)
+            .expect("load projected organization assets");
+        let other_asset = assets
+            .iter()
+            .find(|asset| asset.id == other_id)
+            .expect("retired historical asset");
+        assert_eq!(
+            other_asset
+                .classification
+                .primary_category
+                .effective
+                .as_deref(),
+            Some("photo_other")
+        );
+        let pending_asset = assets
+            .iter()
+            .find(|asset| asset.id == pending_id)
+            .expect("pending asset");
+        assert_eq!(
+            pending_asset.classification.primary_category.effective,
+            None
+        );
+
+        let request = crate::models::OrganizationPlanRequest {
+            library_id,
+            target_root: target_root.to_string_lossy().into_owned(),
+            scope: crate::models::OrganizationScope::All,
+            filter: AssetFilter::default(),
+            selected_asset_ids: Vec::new(),
+            rules: crate::models::OrganizationRules {
+                levels: vec![crate::models::OrganizationLevel {
+                    kind: crate::models::OrganizationLevelKind::PrimarySemantic,
+                    fallback: crate::models::OrganizationMissingFallback::Block,
+                }],
+                template: "{original_stem}".into(),
+                missing_fallback: crate::models::OrganizationMissingFallback::Block,
+                ..crate::models::OrganizationRules::default()
+            },
+        };
+        let plan =
+            crate::organization::build_plan(&request, &source_root.to_string_lossy(), assets)
+                .expect("build organization preview");
+        let other_item = plan
+            .items
+            .iter()
+            .find(|item| item.asset_id == other_id)
+            .expect("projected other organization item");
+        assert_eq!(other_item.target_relative_path, "photo_other/retired.jpg");
+        assert_eq!(
+            other_item.variables.get("semantic").map(String::as_str),
+            Some("photo_other")
+        );
+        assert!(
+            !other_item
+                .issues
+                .iter()
+                .any(|issue| issue.code == "semantic_missing")
+        );
+
+        let pending_item = plan
+            .items
+            .iter()
+            .find(|item| item.asset_id == pending_id)
+            .expect("pending organization item");
+        assert_eq!(pending_item.target_relative_path, "pending.jpg");
+        assert_eq!(
+            pending_item.variables.get("semantic").map(String::as_str),
+            Some("")
+        );
+        assert!(
+            pending_item
+                .issues
+                .iter()
+                .any(|issue| issue.code == "semantic_missing")
         );
     }
 
@@ -11642,7 +12658,7 @@ mod tests {
     }
 
     #[test]
-    fn real_photo_abstract_model_prediction_remains_primary_and_filterable() {
+    fn current_retired_primary_projects_other_without_its_own_filter_key() {
         let temp = tempfile::tempdir().expect("temp dir");
         let repository = Repository::new(temp.path().join("database.sqlite3"));
         repository.initialize().expect("initialize");
@@ -11663,7 +12679,7 @@ mod tests {
             .expect("load real abstract detail");
         assert_eq!(
             detail.asset.classification.primary_category.auto.as_deref(),
-            Some("photo_abstract")
+            Some("photo_other")
         );
         assert_eq!(
             detail
@@ -11672,7 +12688,7 @@ mod tests {
                 .primary_category
                 .effective
                 .as_deref(),
-            Some("photo_abstract")
+            Some("photo_other")
         );
         let filtered = repository
             .list_assets(
@@ -11686,8 +12702,22 @@ mod tests {
                     ..AssetFilter::default()
                 },
             )
-            .expect("filter real abstract prediction");
-        assert_eq!(filtered.total, 1);
+            .expect("filter retired primary");
+        assert_eq!(filtered.total, 0);
+        let other = repository
+            .list_assets(
+                library_id,
+                AssetSortField::FileName,
+                SortDirection::Asc,
+                1,
+                100,
+                &AssetFilter {
+                    primary_categories: vec!["photo_other".into()],
+                    ..AssetFilter::default()
+                },
+            )
+            .expect("filter projected other");
+        assert_eq!(other.total, 1);
     }
 
     #[test]

@@ -8256,6 +8256,153 @@ button.primary-action:active:not(:disabled) {
   accent-color: var(--accent);
 }
 
+.similarity-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.similarity-query-controls {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 2px;
+}
+
+.similarity-query-topline,
+.similarity-query-bottomline {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.similarity-reference {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.similarity-reference-thumb {
+  width: 58px;
+  height: 44px;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+}
+
+.similarity-reference-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.similarity-reference-name {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.similarity-reference-name small {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.similarity-reference-name strong {
+  max-width: min(44vw, 420px);
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.similarity-no-reference {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.similarity-dimensions {
+  display: inline-flex;
+  gap: var(--control-group-gap);
+}
+
+.similarity-dimensions button {
+  min-width: 62px;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  padding: 0 12px;
+  color: var(--text-secondary);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.similarity-dimensions button.is-active {
+  color: var(--accent-strong);
+  border-color: var(--line-visible);
+  background: var(--accent-soft);
+}
+
+.similarity-library-scope,
+.similarity-result-summary {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.similarity-result-summary {
+  margin: 0;
+}
+
+.similarity-cluster-tools {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.similarity-cluster-tools summary {
+  width: fit-content;
+  color: var(--text-muted);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.similarity-cluster-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--control-group-gap);
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.similarity-cluster-controls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.similarity-cluster-controls input {
+  accent-color: var(--accent);
+}
+
+@media (max-width: 700px) {
+  .similarity-query-topline {
+    align-items: flex-start;
+  }
+
+  .similarity-reference-name strong {
+    max-width: 38vw;
+  }
+}
+
 .compare-section {
   display: flex;
   flex-direction: column;

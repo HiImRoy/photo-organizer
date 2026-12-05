@@ -155,25 +155,53 @@ beforeEach(() => {
 describe("CopyExportJobPanel", () => {
   it("shows the frozen copy scope and requires confirmation before starting", async () => {
     const user = userEvent.setup();
+    api.listRecentCopyExportJobs
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("任务记录刷新失败"));
     render(<CopyExportJobPanel plan={plan} planGeneration={1} jobIpcReady />);
 
-    await user.click(screen.getByRole("button", { name: "检查并准备复制" }));
+    await user.click(screen.getByRole("button", { name: "复制…" }));
     expect(await screen.findByRole("dialog", { name: "确认复制原文件" })).toBeInTheDocument();
     expect(screen.getByText("范围：当前全部匹配 3 张")).toBeInTheDocument();
     expect(screen.getByText("目标：D:/导出/整理结果")).toBeInTheDocument();
     expect(api.startCopyExport).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "确认并继续" }));
+    await user.click(screen.getByRole("button", { name: "确认复制" }));
     await waitFor(() =>
       expect(api.startCopyExport).toHaveBeenCalledWith(plan.planId, "once-only-token"),
     );
-    expect(await screen.findByText("已完成")).toBeInTheDocument();
+    expect(await screen.findByText(/上次复制已完成/)).toBeInTheDocument();
+    expect(screen.queryByText("任务已启动")).not.toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("任务记录刷新失败");
+    expect(screen.getByRole("button", { name: "复制…" })).toBeEnabled();
+    const toolbar = document.querySelector(".copy-export-job-heading");
+    expect(toolbar).toContainElement(screen.getByText(/上次复制已完成/));
+    expect(toolbar).toContainElement(screen.getByText("任务记录"));
+    expect(toolbar).toContainElement(screen.getByRole("button", { name: "复制…" }));
+  });
+
+  it("prioritizes current preview blocks over a restored completed task", async () => {
+    const user = userEvent.setup();
+    const blockedPlan = { ...plan, status: "blocked" as const, blockedCount: 2, eligibleCount: 0 };
+    api.listRecentCopyExportJobs.mockResolvedValue([recentJob(completedJob)]);
+    api.getCopyExportJob.mockResolvedValue(completedJob);
+    render(<CopyExportJobPanel plan={blockedPlan} planGeneration={1} jobIpcReady />);
+
+    await user.click(screen.getByText("任务记录"));
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "已保存的复制任务" }),
+      "job-1",
+    );
+
+    expect(await screen.findByText("当前预览有 2 项无法复制")).toBeInTheDocument();
+    expect(screen.queryByText(/上次复制已完成/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "复制…" })).toBeDisabled();
   });
 
   it("discards a copy authorization when the frozen plan generation changes", async () => {
     const user = userEvent.setup();
     const view = render(<CopyExportJobPanel plan={plan} planGeneration={1} jobIpcReady />);
-    await user.click(screen.getByRole("button", { name: "检查并准备复制" }));
+    await user.click(screen.getByRole("button", { name: "复制…" }));
     expect(await screen.findByRole("dialog", { name: "确认复制原文件" })).toBeInTheDocument();
 
     view.rerender(<CopyExportJobPanel plan={null} planGeneration={2} jobIpcReady />);
@@ -201,18 +229,18 @@ describe("CopyExportJobPanel", () => {
     });
     render(<CopyExportJobPanel plan={plan} planGeneration={1} jobIpcReady />);
 
-    await user.click(screen.getByRole("button", { name: "检查并准备复制" }));
-    await user.click(await screen.findByRole("button", { name: "确认并继续" }));
+    await user.click(screen.getByRole("button", { name: "复制…" }));
+    await user.click(await screen.findByRole("button", { name: "确认复制" }));
 
     await waitFor(() => expect(api.getCopyExportRuntimeStatus).toHaveBeenCalledWith("job-1"));
     expect(
       Array.from(document.querySelectorAll(".organization-job-panel [role='status']")).some(
-        (element) => element.textContent?.includes("正在复制 · 正在处理第 1 项"),
+        (element) => element.textContent?.includes("正在复制 · 1 / 3 项"),
       ),
     ).toBe(true);
     await user.click(screen.getByRole("button", { name: "请求停止" }));
     expect(api.cancelCopyExport).toHaveBeenCalledWith("job-1");
-    expect(await screen.findByText("已请求停止；当前文件会安全收尾。")).toBeInTheDocument();
+    expect(await screen.findByText("正在停止 · 当前文件会安全收尾")).toBeInTheDocument();
   });
 
   it("shows persisted copied bytes after cancel cleanup instead of the aborted current-file attempt", async () => {
@@ -252,6 +280,7 @@ describe("CopyExportJobPanel", () => {
       .mockResolvedValueOnce({ ...runningStatus, running: false });
     render(<CopyExportJobPanel plan={null} planGeneration={1} jobIpcReady />);
 
+    await user.click(screen.getByText("任务记录"));
     await user.selectOptions(
       await screen.findByRole("combobox", { name: "已保存的复制任务" }),
       runningJob.jobId,
@@ -266,6 +295,7 @@ describe("CopyExportJobPanel", () => {
     await waitFor(() => expect(api.getCopyExportRuntimeStatus).toHaveBeenCalledTimes(2), {
       timeout: 2500,
     });
+    await user.click(screen.getByText("查看任务明细"));
     await waitFor(() => expect(screen.getByText("累计已复制")).toBeInTheDocument());
 
     const copiedBytes = screen
@@ -291,14 +321,16 @@ describe("CopyExportJobPanel", () => {
     });
     render(<CopyExportJobPanel plan={null} planGeneration={1} jobIpcReady />);
 
+    await user.click(screen.getByText("任务记录"));
     await user.selectOptions(
       await screen.findByRole("combobox", { name: "已保存的复制任务" }),
       "job-1",
     );
+    await user.click(await screen.findByText("恢复或撤销任务"));
     expect(await screen.findByRole("button", { name: "重新检查并恢复" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "重新检查并恢复" }));
     expect(await screen.findByRole("dialog", { name: "确认恢复复制任务" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "确认并继续" }));
+    await user.click(screen.getByRole("button", { name: "确认恢复" }));
 
     await waitFor(() => expect(api.resumeCopyExport).toHaveBeenCalledWith("job-1", "resume-token"));
   });
@@ -315,15 +347,17 @@ describe("CopyExportJobPanel", () => {
     });
     render(<CopyExportJobPanel plan={null} planGeneration={1} jobIpcReady />);
 
+    await user.click(screen.getByText("任务记录"));
     await user.selectOptions(
       await screen.findByRole("combobox", { name: "已保存的复制任务" }),
       "job-1",
     );
-    expect(await screen.findByText("已完成")).toBeInTheDocument();
+    expect(await screen.findByText(/上次复制已完成/)).toBeInTheDocument();
+    await user.click(screen.getByText("恢复或撤销任务"));
     await user.click(screen.getByRole("button", { name: "预览撤销" }));
     expect(await screen.findByRole("dialog", { name: "确认撤销生成副本" })).toBeInTheDocument();
     expect(api.confirmCopyExportRollback).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("button", { name: "确认并继续" }));
+    await user.click(screen.getByRole("button", { name: "确认撤销" }));
 
     await waitFor(() =>
       expect(api.confirmCopyExportRollback).toHaveBeenCalledWith("job-1", "rollback-token"),
@@ -336,10 +370,12 @@ describe("CopyExportJobPanel", () => {
     api.getCopyExportJob.mockResolvedValue(partialJob);
     render(<CopyExportJobPanel plan={null} planGeneration={1} jobIpcReady />);
 
+    await user.click(screen.getByText("任务记录"));
     await user.selectOptions(
       await screen.findByRole("combobox", { name: "已保存的复制任务" }),
       "job-1",
     );
+    await user.click(await screen.findByText("查看任务明细"));
     expect(await screen.findByText("第 1 项")).toBeInTheDocument();
     await user.selectOptions(
       screen.getByRole("combobox", { name: "第 1 项处理方式" }),

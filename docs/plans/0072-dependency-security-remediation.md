@@ -119,7 +119,7 @@ complete.
 - Confirm dependency resolution and affected package versions with Cargo.
 - Passed: Windows-host `cargo check --locked`; `cargo test --locked` (175
   passed, 0 failed); `cargo clippy --locked --all-targets --all-features -- -D
-  warnings`; `cargo fmt --all -- --check`; dependency-tree and MSRV checks;
+warnings`; `cargo fmt --all -- --check`; dependency-tree and MSRV checks;
   `git diff --check`; and plan whitespace check.
 - Passed in the npm phase: `npm ci`, `npm audit` (0 findings), 145 tests,
   typecheck, targeted lint, and production build. Full lint retains three

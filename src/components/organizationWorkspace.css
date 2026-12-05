@@ -810,3 +810,540 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Copy/export stays focused on setup, task state, and the destination list. */
+.photo-app .organization-workspace.copy-export-workspace {
+  --organization-control-height: var(--control-height-compact);
+  font-size: 14px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-safety-banner {
+  min-height: 46px;
+  font-size: 14px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-safety-banner > strong {
+  font-size: 16px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-scope-chip {
+  font-size: 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-columns {
+  grid-template-columns: minmax(250px, 270px) minmax(0, 1fr);
+  gap: 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-controls {
+  padding: 16px 14px;
+  overflow: auto;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-preview {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-panel-heading {
+  padding: 0 0 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-panel-heading h2,
+.photo-app .organization-workspace.copy-export-workspace .organization-preview-heading h2 {
+  color: var(--text-high);
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset legend,
+.photo-app .organization-workspace.copy-export-workspace .organization-control-group > label,
+.photo-app .organization-workspace.copy-export-workspace .organization-advanced-options > summary,
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset label,
+.photo-app .organization-workspace.copy-export-workspace .organization-rule-row label {
+  font-size: 14px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-control-group small,
+.photo-app .organization-workspace.copy-export-workspace .organization-rule-row label small {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-target-input input,
+.photo-app .organization-workspace.copy-export-workspace .template-input,
+.photo-app .organization-workspace.copy-export-workspace .organization-control-group select,
+.photo-app .organization-workspace.copy-export-workspace .organization-rule-row select {
+  min-height: var(--organization-control-height);
+  height: var(--organization-control-height);
+  font-size: 14px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-preview-heading {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(170px, 220px);
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px 12px;
+  background: var(--canvas);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-path {
+  display: block;
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-history-disclosure {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-history-disclosure > summary,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-secondary-actions > summary,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-details > summary {
+  min-height: var(--organization-control-height);
+  align-content: center;
+  padding: 0 10px;
+  color: var(--text-secondary);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel);
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-history-disclosure
+  > summary::-webkit-details-marker,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-secondary-actions
+  > summary::-webkit-details-marker,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-job-details
+  > summary::-webkit-details-marker {
+  display: none;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-history-disclosure
+  > summary::before,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-secondary-actions
+  > summary::before,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-job-details
+  > summary::before {
+  margin-right: 7px;
+  color: var(--text-muted);
+  content: "▸";
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-history-disclosure[open]
+  > summary::before,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-secondary-actions[open]
+  > summary::before,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-job-details[open]
+  > summary::before {
+  content: "▾";
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-history-disclosure
+  > summary:hover,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-secondary-actions
+  > summary:hover,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-details > summary:hover {
+  background: var(--panel-raised);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-history-disclosure
+  > summary:focus-visible,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-secondary-actions
+  > summary:focus-visible,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-job-details
+  > summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent) 42%, transparent);
+  outline-offset: 1px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--organization-control-height);
+  height: var(--organization-control-height);
+  margin-top: 6px;
+  padding: 0 28px 0 9px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  border: 1px solid var(--line-subtle) !important;
+  border-radius: var(--control-radius) !important;
+  background: var(--panel-inset) !important;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  appearance: none;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-select:focus-visible {
+  border-color: var(--accent) !important;
+  outline: 2px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  outline-offset: 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-job-panel {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0 18px 10px;
+  border-bottom: 1px solid var(--line-subtle);
+  background: transparent;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-heading {
+  position: static;
+  display: flex;
+  min-height: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-task-title {
+  display: flex;
+  flex: 1 1 180px;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-task-title h2 {
+  flex: 0 0 auto;
+  font-size: 16px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-task-title > span {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-history {
+  flex: 0 1 132px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-message,
+.photo-app .organization-workspace.copy-export-workspace .organization-space-note {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-operation-actions {
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--control-group-gap);
+  margin-left: auto;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(
+    .organization-safety-banner > button,
+    .organization-target-input > button,
+    .organization-actions > button,
+    .organization-generate,
+    .dialog-actions > button
+  ) {
+  box-sizing: border-box;
+  min-height: var(--organization-control-height);
+  height: var(--organization-control-height);
+  align-items: center;
+  justify-content: center;
+  padding: 0 11px;
+  border-width: 1px !important;
+  border-radius: var(--control-radius) !important;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-primary,
+.photo-app .organization-workspace.copy-export-workspace .organization-generate {
+  color: var(--on-accent, #fff) !important;
+  border-color: var(--accent) !important;
+  background: var(--accent) !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-primary:hover:not(:disabled),
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-generate:hover:not(:disabled) {
+  background: var(--accent-strong) !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-secondary-actions,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-details {
+  margin-top: 8px;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-secondary-actions
+  > .organization-actions {
+  justify-content: flex-start;
+  margin-top: 7px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-details > summary {
+  display: block;
+  width: fit-content;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-job-details
+  .organization-summary {
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-metric span {
+  font-size: 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-metric strong {
+  font-size: 14px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-heading {
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 12px 18px 8px;
+  font-size: 14px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-heading span {
+  font-size: 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  padding: 0 18px 12px;
+  overflow: auto;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .organization-mapping-row {
+  grid-template-columns: minmax(170px, 0.72fr) minmax(0, 1.28fr);
+  gap: 14px;
+  font-size: 14px;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .organization-mapping-row.is-header {
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-row {
+  align-items: start;
+  min-height: 48px;
+  padding: 8px 10px;
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0 !important;
+  background: transparent !important;
+  cursor: default;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-row:hover {
+  border-color: transparent;
+  background: transparent;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-name,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-cell {
+  min-width: 0;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .copy-export-file-row
+  > span {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-name {
+  color: var(--text-high);
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-relative-path {
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-item-reason {
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-item-reason.is-skipped {
+  color: var(--text-muted);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-plan-issues {
+  margin: 0 18px 10px;
+  padding-left: 20px;
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-empty {
+  min-height: 90px;
+  margin: 8px 18px;
+  padding: 18px 12px;
+  border-radius: var(--control-radius) !important;
+  background: var(--panel) !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-empty strong {
+  color: var(--text-secondary);
+  font-size: 14px;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-actions[aria-label="预览分页"] {
+  flex: 0 0 auto;
+  justify-content: center;
+  padding: 0 18px 14px;
+}
+
+@media (max-width: 980px) {
+  .photo-app .organization-workspace.copy-export-workspace .organization-columns {
+    grid-template-columns: minmax(236px, 250px) minmax(0, 1fr);
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .organization-controls {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-preview-heading,
+  .photo-app .organization-workspace.copy-export-workspace .organization-job-panel,
+  .photo-app .organization-workspace.copy-export-workspace .organization-mapping-heading,
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-file-list {
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-file-list
+    .organization-mapping-row {
+    grid-template-columns: minmax(140px, 0.7fr) minmax(0, 1.3fr);
+    gap: 10px;
+  }
+}
+
+@media (max-width: 760px) {
+  .photo-app .organization-workspace.copy-export-workspace .organization-columns {
+    display: block;
+    overflow: auto;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .organization-controls {
+    border-right: 0;
+    border-bottom: 1px solid var(--line-subtle);
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .organization-preview {
+    min-height: 420px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-preview-heading {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-job-heading {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-job-history {
+    flex-basis: 132px;
+  }
+}

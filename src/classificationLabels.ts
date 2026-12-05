@@ -5,13 +5,9 @@ export type ClassificationValueKind = "primary" | "tag" | "tone" | "color" | "sa
 export const PRIMARY_CATEGORY_OPTIONS = [
   ["photo_portrait", "人像"],
   ["photo_landscape", "风光"],
-  ["photo_street", "街拍"],
-  ["photo_architecture", "建筑"],
-  ["photo_still_life", "静物特写"],
   ["photo_wildlife", "动物"],
-  ["photo_macro", "植物"],
-  ["photo_vehicle", "交通工具"],
-  ["photo_abstract", "抽象艺术"],
+  ["photo_still_life", "静物特写"],
+  ["photo_other", "其他（含抽象）"],
 ] as const;
 
 export const AUXILIARY_TAG_OPTIONS = [
@@ -29,6 +25,13 @@ const ACTIVE_PRIMARY_CATEGORY_IDS: ReadonlySet<string> = new Set(
 const ACTIVE_AUXILIARY_TAG_IDS: ReadonlySet<string> = new Set(
   AUXILIARY_TAG_OPTIONS.map(([value]) => value),
 );
+const RETIRED_PRIMARY_CATEGORY_IDS: ReadonlySet<string> = new Set([
+  "photo_street",
+  "photo_vehicle",
+  "photo_architecture",
+  "photo_macro",
+  "photo_abstract",
+]);
 
 export const TONE_OPTIONS = [
   ["low_key", "低调"],
@@ -62,6 +65,11 @@ const FALLBACK_LABELS = new Map<string, string>([
   ...AUXILIARY_TAG_OPTIONS,
   // Compatibility labels for databases created before the photography-topic
   // taxonomy. They remain readable but are not offered as new choices.
+  ["photo_street", "街拍"],
+  ["photo_vehicle", "交通工具"],
+  ["photo_architecture", "建筑"],
+  ["photo_macro", "植物"],
+  ["photo_abstract", "抽象艺术"],
   ["scene_nature", "自然风景与地貌"],
   ["scene_urban", "城市街道与社区"],
   ["scene_architecture", "建筑、地标与宗教"],
@@ -140,6 +148,11 @@ export function canonicalClassificationValue(
     return LEGACY_SUBJECT_ALIASES.get(value) ?? value;
   }
   return value;
+}
+
+export function isRetiredPrimaryCategoryId(value: string): boolean {
+  const canonicalValue = canonicalClassificationValue(value, "primary") ?? value;
+  return RETIRED_PRIMARY_CATEGORY_IDS.has(canonicalValue);
 }
 
 export function classificationFieldLabel(field: string): string {
@@ -287,7 +300,7 @@ function fallbackLabelMatchesKind(value: string, kind: ClassificationValueKind):
     return !ACTIVE_AUXILIARY_TAG_IDS.has(value);
   }
   if (kind === "tag") {
-    return !ACTIVE_PRIMARY_CATEGORY_IDS.has(value);
+    return !ACTIVE_PRIMARY_CATEGORY_IDS.has(value) && !RETIRED_PRIMARY_CATEGORY_IDS.has(value);
   }
   return true;
 }

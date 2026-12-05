@@ -44,6 +44,7 @@ const api = vi.hoisted(() => ({
   searchLocalImages: vi.fn(),
   fetchDuplicateGroups: vi.fn(),
   fetchSimilarAssets: vi.fn(),
+  fetchSimilarAssetSearch: vi.fn(),
   renderEditPreview: vi.fn(),
   fetchClassificationRegistry: vi.fn(),
   startLibraryScan: vi.fn(),
@@ -301,6 +302,13 @@ beforeEach(() => {
   });
   api.fetchDuplicateGroups.mockResolvedValue([]);
   api.fetchSimilarAssets.mockResolvedValue([]);
+  api.fetchSimilarAssetSearch.mockResolvedValue({
+    dimension: "color",
+    items: [],
+    candidateCount: 0,
+    omittedCount: 0,
+    truncated: false,
+  });
   api.renderEditPreview.mockResolvedValue("data:image/jpeg;base64,ZmFrZQ==");
   api.updateAssetRating.mockResolvedValue(null);
   api.updateAssetColorLabel.mockResolvedValue(null);
@@ -538,6 +546,210 @@ describe("PhotoOrganizer application shell", () => {
     expect(countBadge).toHaveTextContent("1");
   });
 
+  it("shows only active topics in the sidebar and reads the other count by effective id", async () => {
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchSemanticCatalog.mockResolvedValue(
+      [
+        ["photo_portrait", "人像"],
+        ["photo_landscape", "风光"],
+        ["photo_wildlife", "动物"],
+        ["photo_still_life", "静物特写"],
+        ["photo_other", "其他（含抽象）"],
+        ["photo_architecture", "建筑"],
+        ["photo_macro", "植物"],
+        ["photo_abstract", "抽象艺术"],
+      ].map(([id, displayName]) => ({
+        id,
+        displayName,
+        categoryGroup: "scene",
+        threshold: 0.2,
+        isPrimaryCategory: true,
+        taxonomyVersion: "current",
+      })),
+    );
+    api.fetchSemanticGroups.mockResolvedValue([
+      {
+        labelId: "photo_other",
+        displayName: "其他（含抽象）",
+        categoryGroup: "scene",
+        assetCount: 2,
+      },
+      {
+        labelId: "photo_abstract",
+        displayName: "抽象艺术",
+        categoryGroup: "scene",
+        assetCount: 5,
+      },
+    ]);
+    render(<App />);
+
+    const sidebar = screen.getByRole("complementary", { name: "图库与筛选" });
+    const topicSection = await within(sidebar).findByText("拍摄题材");
+    const topicPanel = topicSection.closest(".panel-section");
+    const topicButtons = within(topicPanel as HTMLElement).getAllByRole("button");
+
+    expect(topicButtons.map((button) => button.textContent?.replace(/\d+/g, "").trim())).toEqual([
+      "人像",
+      "风光",
+      "动物",
+      "静物特写",
+      "其他（含抽象）",
+    ]);
+    await waitFor(() =>
+      expect(
+        within(topicPanel as HTMLElement).getByRole("button", { name: /其他（含抽象）/ }),
+      ).toHaveTextContent("2"),
+    );
+    expect(within(topicPanel as HTMLElement).queryByRole("button", { name: "建筑" })).toBeNull();
+    expect(within(topicPanel as HTMLElement).queryByRole("button", { name: "植物" })).toBeNull();
+    expect(
+      within(topicPanel as HTMLElement).queryByRole("button", { name: "抽象艺术" }),
+    ).toBeNull();
+  });
+
+  it("keeps retired manual values readable without offering them as new choices", async () => {
+    const user = userEvent.setup();
+    const activeTaxonomy = "photo-organizer-photography-topics-v7";
+    const historicalAsset: AssetListItem = {
+      ...asset,
+      id: 73001,
+      semanticLabels: [
+        {
+          labelId: "photo_macro",
+          displayName: "植物",
+          categoryGroup: "scene",
+          similarity: 0.98,
+          threshold: 0.22,
+          modelName: "SigLIP2-Base-Patch16-224",
+          modelVersion: "v7",
+          analysisVersion: "photo-organizer-semantic-topic-candidates-siglip2-v7",
+          taxonomyVersion: activeTaxonomy,
+          analyzedAt: "2026-10-23T03:12:00Z",
+          isManual: false,
+          isPrimary: true,
+        },
+        {
+          labelId: "photo_abstract",
+          displayName: "抽象艺术",
+          categoryGroup: "scene",
+          similarity: 0.23,
+          threshold: 0.21,
+          modelName: "SigLIP2-Base-Patch16-224",
+          modelVersion: "v6",
+          analysisVersion: "photo-organizer-semantic-topic-candidates-siglip2-v6",
+          taxonomyVersion: "photo-organizer-photography-topics-v6",
+          analyzedAt: "2026-08-06T10:00:00Z",
+          isManual: false,
+          isPrimary: true,
+        },
+      ],
+      classification: {
+        ...emptyEffectiveClassification(),
+        primaryCategory: {
+          auto: "photo_other",
+          manual: "photo_abstract",
+          effective: "photo_other",
+          source: "manual",
+        },
+      },
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [historicalAsset],
+      total: 1,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchAssetDetail.mockResolvedValue(historicalAsset);
+    api.fetchSemanticCatalog.mockResolvedValue(
+      [
+        ["photo_portrait", "人像"],
+        ["photo_landscape", "风光"],
+        ["photo_wildlife", "动物"],
+        ["photo_still_life", "静物特写"],
+        ["photo_other", "其他（含抽象）"],
+      ].map(([id, displayName]) => ({
+        id,
+        displayName,
+        categoryGroup: "scene",
+        threshold: 0.2,
+        isPrimaryCategory: true,
+        taxonomyVersion: activeTaxonomy,
+      })),
+    );
+
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: historicalAsset.fileName }));
+    const details = await screen.findByRole("complementary", { name: "图片详情" });
+    await user.click(within(details).getByRole("button", { name: "手动修改" }));
+
+    expect(within(details).getByText("自动：其他（含抽象）")).toBeInTheDocument();
+    expect(within(details).getByText("手动：抽象艺术")).toBeInTheDocument();
+    expect(within(details).getByText("当前结果：其他（含抽象）")).toBeInTheDocument();
+    expect(within(details).getByText("0.230")).toBeInTheDocument();
+    expect(within(details).queryByText("0.980")).not.toBeInTheDocument();
+    expect(within(details).queryByText("未命中当前题材")).not.toBeInTheDocument();
+
+    const primarySelect = within(details).getAllByRole("combobox")[0];
+    expect(
+      Array.from((primarySelect as HTMLSelectElement).options).map((option) => option.value),
+    ).toEqual([
+      "",
+      "photo_portrait",
+      "photo_landscape",
+      "photo_wildlife",
+      "photo_still_life",
+      "photo_other",
+    ]);
+  });
+
+  it("shows an automatic other result only after successful analysis", async () => {
+    const user = userEvent.setup();
+    const automaticOtherAsset: AssetListItem = {
+      ...asset,
+      id: 73002,
+      semanticLabels: [],
+      classification: {
+        ...emptyEffectiveClassification(),
+        primaryCategory: {
+          auto: "photo_other",
+          manual: null,
+          effective: "photo_other",
+          source: "auto",
+        },
+      },
+    };
+    const failedAsset: AssetListItem = {
+      ...automaticOtherAsset,
+      id: 73003,
+      absolutePath: "C:\\fixtures\\中文 图库\\识别失败.png",
+      relativePath: "识别失败.png",
+      fileName: "识别失败.png",
+      semanticStatus: "failed",
+      semanticError: "识别超时",
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [automaticOtherAsset, failedAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchAssetDetail.mockImplementation((assetId: number) =>
+      Promise.resolve(assetId === automaticOtherAsset.id ? automaticOtherAsset : failedAsset),
+    );
+
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: automaticOtherAsset.fileName }));
+    const details = await screen.findByRole("complementary", { name: "图片详情" });
+    expect(within(details).getByText(/分析已完成，没有命中四个当前题材/)).toBeInTheDocument();
+    expect(within(details).queryByText("0.000")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: failedAsset.fileName }));
+    await waitFor(() => expect(within(details).getByText("识别超时")).toBeInTheDocument());
+    expect(within(details).queryByText(/分析已完成，没有命中四个当前题材/)).not.toBeInTheDocument();
+  });
+
   it("groups the current results through the browse grouping selector", async () => {
     const user = userEvent.setup();
     const portraitAsset = {
@@ -739,6 +951,66 @@ describe("PhotoOrganizer application shell", () => {
     });
     expect(screen.getByText("当前图库 · 导入失败")).toBeInTheDocument();
     expect(screen.queryByText("当前图库 · 导入中")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["scan", "cancelled"],
+    ["scan", "failed"],
+    ["semantic", "cancelled"],
+    ["semantic", "failed"],
+  ] as const)("refreshes gallery rows and total after %s %s", async (taskKind, status) => {
+    api.fetchLibraries.mockResolvedValue([library]);
+    let hasTerminalRefresh = false;
+    api.fetchAssets.mockImplementation(() =>
+      Promise.resolve(
+        hasTerminalRefresh
+          ? { items: [thirdAsset, secondAsset], total: 2, page: 1, pageSize: 120 }
+          : { items: [asset], total: 1, page: 1, pageSize: 120 },
+      ),
+    );
+    render(<App />);
+
+    expect(await screen.findByText("全部匹配 1 张")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "晚霞.png" })).toBeInTheDocument();
+    hasTerminalRefresh = true;
+    act(() => {
+      if (taskKind === "scan") {
+        progressListener?.({
+          taskId: `scan-${status}`,
+          libraryId: library.id,
+          status,
+          stage: "processing",
+          discovered: 2,
+          processed: status === "cancelled" ? 1 : 2,
+          succeeded: status === "cancelled" ? 1 : 0,
+          failed: status === "failed" ? 1 : 0,
+          skipped: 0,
+          missing: 0,
+          currentPath: null,
+          error: status === "failed" ? "fixture failure" : null,
+        });
+      } else {
+        semanticProgressListener?.({
+          jobId: `semantic-${status}`,
+          libraryId: library.id,
+          status,
+          total: 2,
+          processed: status === "cancelled" ? 1 : 2,
+          completed: status === "cancelled" ? 1 : 0,
+          failed: status === "failed" ? 1 : 0,
+          skipped: 0,
+          currentAssetId: null,
+          currentPath: null,
+          executionBackend: "cpu",
+          modelName: "SigLIP2",
+          modelVersion: "test",
+          error: status === "failed" ? "fixture failure" : null,
+        });
+      }
+    });
+
+    expect(await screen.findByText("全部匹配 2 张")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "山谷.png" })).toBeInTheDocument();
   });
 
   it("does not reset a semantic terminal event received before start resolves", async () => {
@@ -968,6 +1240,11 @@ describe("PhotoOrganizer application shell", () => {
     const user = userEvent.setup();
     const viewAsset = { ...asset, id: 712 };
     const viewSecondAsset = { ...secondAsset, id: 713 };
+    const screenSource = "data:image/jpeg;base64,c2NyZWVu";
+    const originalSource = "data:image/jpeg;base64,b3JpZ2luYWw=";
+    api.fetchPreview.mockImplementation((_assetId: number, tier: string) =>
+      Promise.resolve(tier === "original" ? originalSource : screenSource),
+    );
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchAssets.mockResolvedValue({
       items: [viewAsset, viewSecondAsset],
@@ -989,6 +1266,9 @@ describe("PhotoOrganizer application shell", () => {
 
     fireEvent.keyDown(assetCard, { key: "f" });
     await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(viewAsset.id, "original"));
+    expect(await screen.findByAltText(viewAsset.fileName)).toHaveAttribute("src", originalSource);
+    expect(api.fetchPreview).not.toHaveBeenCalledWith(viewSecondAsset.id, "original");
     expect(singleButton).toHaveClass("is-active");
     expect(gridButton).not.toHaveClass("is-active");
 
@@ -1136,6 +1416,7 @@ describe("PhotoOrganizer application shell", () => {
 
   it("restores a library, renders the grid, and opens details", async () => {
     const user = userEvent.setup();
+    const restoredAsset = { ...asset, id: 18_001 };
     api.fetchSemanticStatus.mockResolvedValue({
       status: "ready",
       message: "ready",
@@ -1152,7 +1433,7 @@ describe("PhotoOrganizer application shell", () => {
       selectedBackend: "cpu",
     });
     api.fetchLibraries.mockResolvedValue([library]);
-    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    api.fetchAssets.mockResolvedValue({ items: [restoredAsset], total: 1, page: 1, pageSize: 200 });
     render(<App />);
 
     expect(screen.queryByLabelText("题材模型")).not.toBeInTheDocument();
@@ -1201,7 +1482,7 @@ describe("PhotoOrganizer application shell", () => {
     await waitFor(() => expect(assetButton).toHaveAttribute("aria-current", "true"));
     expect(screen.getByText("1200 × 800")).toBeInTheDocument();
     expect(screen.getByText("#D76A52")).toBeInTheDocument();
-    await waitFor(() => expect(api.fetchThumbnail).toHaveBeenCalledWith(12));
+    await waitFor(() => expect(api.fetchThumbnail).toHaveBeenCalledWith(restoredAsset.id));
   });
 
   it("subscribes to model status before fetching snapshots and keeps newer events", async () => {
@@ -1362,7 +1643,7 @@ describe("PhotoOrganizer application shell", () => {
     );
   });
 
-  it("prepares the selected backend after changing GPU settings without starting analysis", async () => {
+  it("defers GPU preparation after cancellation until the next explicit analysis", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchSemanticStatus.mockResolvedValue(semanticRuntimeStatus("ready", "cpu"));
@@ -1375,24 +1656,94 @@ describe("PhotoOrganizer application shell", () => {
       recommendedAnalysisBatchSize: 8,
       directml: { id: "directml", state: "ready", message: "ready" },
     });
+    api.prepareSemanticModel.mockResolvedValue(semanticRuntimeStatus("ready", "direct_ml"));
+    api.prepareSubjectModel.mockResolvedValue({
+      status: "ready",
+      message: "ready",
+      model: {
+        name: "PicoDet-S-COCO",
+        version: "test",
+        analysisVersion: "test",
+        license: "Apache-2.0",
+        installed: true,
+        modelSizeBytes: 1,
+        modelSha256: "test",
+        supportedBackends: ["cpu", "direct_ml"],
+      },
+      faceModel: {
+        name: "YuNet-FaceDetector",
+        version: "test",
+        analysisVersion: "test",
+        license: "MIT",
+        installed: true,
+        modelSizeBytes: 1,
+        modelSha256: "test",
+        supportedBackends: ["cpu", "direct_ml"],
+      },
+      selectedBackend: "direct_ml",
+    });
     render(<App />);
     await waitFor(() => expect(api.fetchSemanticStatus).toHaveBeenCalledOnce());
     await waitFor(() => expect(api.fetchGpuCapabilities).toHaveBeenCalledOnce());
+    await waitFor(() => expect(semanticProgressListener).toBeDefined());
     expect(api.prepareSemanticModel).not.toHaveBeenCalled();
+
+    const runningProgress: SemanticProgress = {
+      jobId: "semantic-1",
+      libraryId: library.id,
+      status: "running",
+      total: 2,
+      processed: 0,
+      completed: 0,
+      failed: 0,
+      skipped: 0,
+      currentAssetId: null,
+      currentPath: null,
+      executionBackend: "cpu",
+      modelName: "SigLIP2",
+      modelVersion: "test",
+      error: null,
+    };
+    act(() => semanticProgressListener?.(runningProgress));
+    await user.click(await screen.findByRole("button", { name: "查看后台任务" }));
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(api.cancelSemanticAnalysis).toHaveBeenCalledWith("semantic-1");
+    act(() => semanticProgressListener?.({ ...runningProgress, status: "cancelled" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "查看后台任务" })).not.toBeInTheDocument(),
+    );
 
     await user.click(screen.getByRole("button", { name: "打开设置" }));
     const settings = screen.getByRole("dialog", { name: "设置" });
     await user.click(within(settings).getByRole("tab", { name: /处理/ }));
     await user.click(within(settings).getByRole("checkbox", { name: "启用 GPU 加速" }));
 
-    await waitFor(() =>
-      expect(api.prepareSemanticModel).toHaveBeenCalledWith("siglip2-base", "direct_ml"),
-    );
+    expect(api.prepareSemanticModel).not.toHaveBeenCalled();
+    expect(api.prepareSubjectModel).not.toHaveBeenCalled();
     expect(api.startSemanticAnalysis).not.toHaveBeenCalled();
+    expect(
+      within(settings).getByText("Provider 已就绪；更改将在下一次分析时应用"),
+    ).toBeInTheDocument();
     expect(within(settings).getByRole("checkbox", { name: "启用 GPU 加速" })).toBeChecked();
+    expect(
+      JSON.parse(window.localStorage.getItem("photo-organizer-settings") ?? "{}"),
+    ).toHaveProperty("gpuAccelerationEnabled", true);
+
+    await user.click(within(settings).getByRole("button", { name: "完成" }));
+    await user.click(await screen.findByRole("button", { name: "分析" }));
+
+    await waitFor(() => {
+      expect(api.prepareSemanticModel).toHaveBeenCalledWith("siglip2-base", "direct_ml");
+      expect(api.prepareSubjectModel).toHaveBeenCalledWith("direct_ml");
+      expect(api.startSemanticAnalysis).toHaveBeenCalledWith(
+        library.id,
+        false,
+        expect.objectContaining({ batchSize: 4 }),
+      );
+    });
   });
 
-  it("remembers a runtime CPU fallback and does not retry DirectML on the next analysis", async () => {
+  it("defers CPU fallback preparation until the next analysis without retrying DirectML", async () => {
     const user = userEvent.setup();
     window.localStorage.setItem(
       "photo-organizer-settings",
@@ -1459,11 +1810,14 @@ describe("PhotoOrganizer application shell", () => {
       });
     });
 
+    await waitFor(() => expect(screen.getByRole("button", { name: "分析" })).toBeEnabled());
+    expect(api.prepareSemanticModel.mock.calls.map(([, backend]) => backend)).toEqual([
+      "direct_ml",
+    ]);
+    await user.click(screen.getByRole("button", { name: "分析" }));
     await waitFor(() =>
       expect(api.prepareSemanticModel).toHaveBeenCalledWith("siglip2-base", "cpu"),
     );
-    await waitFor(() => expect(screen.getByRole("button", { name: "分析" })).toBeEnabled());
-    await user.click(screen.getByRole("button", { name: "分析" }));
     await waitFor(() => expect(api.startSemanticAnalysis).toHaveBeenCalledTimes(2));
     expect(api.prepareSemanticModel.mock.calls.map(([, backend]) => backend)).toEqual([
       "direct_ml",
@@ -1727,26 +2081,173 @@ describe("PhotoOrganizer application shell", () => {
     expect(api.fetchPreview.mock.calls.map(([id]) => id)).toEqual([12, 13, 12, 13]);
   });
 
-  it("shows a recoverable error when a single-view screen preview cannot decode", async () => {
+  it("falls back to the screen preview and retries when the original fails", async () => {
     const user = userEvent.setup();
+    const screenSource = "data:image/jpeg;base64,c2NyZWVu";
+    const originalSource = "data:image/jpeg;base64,b3JpZ2luYWw=";
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    api.fetchPreview.mockImplementation((_assetId: number, tier: string) => {
+      if (tier === "original") {
+        return api.fetchPreview.mock.calls.filter((call) => call[1] === "original").length === 1
+          ? Promise.reject(new Error("fixture original preview failure"))
+          : Promise.resolve(originalSource);
+      }
+      return Promise.resolve(screenSource);
+    });
     render(<App />);
 
     await screen.findByRole("button", { name: "晚霞.png" });
     await user.click(screen.getByRole("button", { name: "单图预览" }));
-    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "screen"));
-    fireEvent.error(await screen.findByAltText(asset.fileName));
-    expect(await screen.findByRole("alert")).toHaveTextContent("当前显示缩略图");
-    expect(screen.getByRole("button", { name: "重试预览" })).toBeInTheDocument();
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "original"));
+    const previewImage = await screen.findByAltText(asset.fileName);
+    expect(previewImage).toHaveAttribute("src", screenSource);
+    expect(await screen.findByRole("alert")).toHaveTextContent("当前显示屏幕预览");
+    expect(screen.getByRole("button", { name: "重试原图" })).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "重试预览" }));
+    await user.click(screen.getByRole("button", { name: "重试原图" }));
     await waitFor(() =>
       expect(
-        api.fetchPreview.mock.calls.filter((call) => call[0] === 12 && call[1] === "screen"),
+        api.fetchPreview.mock.calls.filter((call) => call[0] === 12 && call[1] === "original"),
       ).toHaveLength(2),
     );
-    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", originalSource),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not show screen-preview failures after the original is displayed", async () => {
+    const originalSource = "data:image/jpeg;base64,b3JpZ2luYWw=";
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    api.fetchPreview.mockImplementation((_assetId: number, tier: string) =>
+      tier === "original"
+        ? Promise.resolve(originalSource)
+        : Promise.reject(new Error("fixture screen preview failure")),
+    );
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    fireEvent.keyDown(window, { key: "f" });
+    await waitFor(() =>
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", originalSource),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试预览" })).not.toBeInTheDocument();
+  });
+
+  it("times out a pending original request and retries with a fresh request", async () => {
+    const screenSource = "data:image/jpeg;base64,c2NyZWVu";
+    const originalSource = "data:image/jpeg;base64,b3JpZ2luYWwtcmV0cnk=";
+    let resolveFirstOriginal: ((source: string) => void) | undefined;
+    let originalRequestCount = 0;
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    api.fetchPreview.mockImplementation((_assetId: number, tier: string) => {
+      if (tier === "original") {
+        originalRequestCount += 1;
+        if (originalRequestCount === 1) {
+          return new Promise<string>((resolve) => {
+            resolveFirstOriginal = resolve;
+          });
+        }
+        return Promise.resolve(originalSource);
+      }
+      return Promise.resolve(screenSource);
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: "晚霞.png" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(window, { key: "f" });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(api.fetchPreview).toHaveBeenCalledWith(12, "original");
+      expect(screen.getByText("正在加载原图…")).toBeInTheDocument();
+
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("当前显示屏幕预览");
+      fireEvent.click(screen.getByRole("button", { name: "重试原图" }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(originalRequestCount).toBe(2);
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", originalSource);
+
+      await act(async () => {
+        resolveFirstOriginal?.("data:image/jpeg;base64,bGF0ZS1zdGFsZS1vcmlnaW5hbA==");
+        await Promise.resolve();
+      });
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", originalSource);
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(screen.getByLabelText("图片网格")).toBeInTheDocument();
+      fireEvent.keyDown(window, { key: "f" });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", originalSource);
+      expect(originalRequestCount).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores original responses after quick navigation and closing the viewer", async () => {
+    const user = userEvent.setup();
+    const firstScreen = "data:image/jpeg;base64,c2NyZWVuLTEy";
+    const secondScreen = "data:image/jpeg;base64,c2NyZWVuLTEz";
+    const pendingOriginals = new Map<number, (source: string) => void>();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, secondAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchPreview.mockImplementation((assetId: number, tier: string) => {
+      if (tier === "original") {
+        return new Promise<string>((resolve) => pendingOriginals.set(assetId, resolve));
+      }
+      return Promise.resolve(assetId === asset.id ? firstScreen : secondScreen);
+    });
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    fireEvent.keyDown(window, { key: "f" });
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(asset.id, "original"));
+    await waitFor(() =>
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", firstScreen),
+    );
+
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    await user.click(within(filmstrip).getByRole("button", { name: secondAsset.fileName }));
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(secondAsset.id, "original"));
+    await waitFor(() =>
+      expect(screen.getByAltText(secondAsset.fileName)).toHaveAttribute("src", secondScreen),
+    );
+
+    await act(async () => {
+      pendingOriginals.get(asset.id)?.("data:image/jpeg;base64,c3RhbGUtMTI=");
+      await Promise.resolve();
+    });
+    expect(screen.getByAltText(secondAsset.fileName)).toHaveAttribute("src", secondScreen);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.getByLabelText("图片网格")).toBeInTheDocument());
+    await act(async () => {
+      pendingOriginals.get(secondAsset.id)?.("data:image/jpeg;base64,c3RhbGUtMTM=");
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".zoom-stage .preview-image")).toBeNull();
   });
 
   it("preserves an explicit selection or query scope through organization preview and back", async () => {
@@ -1761,8 +2262,15 @@ describe("PhotoOrganizer application shell", () => {
 
     expect(screen.getByRole("region", { name: "安全复制预览工作区" })).toBeInTheDocument();
     expect(screen.getByText("已选择 1 张")).toBeInTheDocument();
+    expect(screen.getByText("1", { selector: ".library-stat strong" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "选择操作" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "浏览控制" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "图库操作" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "返回图库" }));
     expect(screen.getByRole("region", { name: "图片网格" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "选择操作" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "浏览控制" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "图库操作" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "取消选择 晚霞.png" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -2113,6 +2621,39 @@ describe("PhotoOrganizer application shell", () => {
     );
   });
 
+  it("opens similar search from a focused photo without requiring a selection", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, secondAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchSimilarAssetSearch.mockResolvedValue({
+      dimension: "color",
+      items: [{ ...secondAsset, similarity: 0.91 }],
+      candidateCount: 1,
+      omittedCount: 0,
+      truncated: false,
+    });
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "晚霞.png" }));
+    await screen.findByRole("button", { name: "选择 晚霞.png" });
+    expect(api.fetchSimilarAssetSearch).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "找相似" }));
+
+    const workflow = screen.getByRole("region", { name: "查找与审阅" });
+    await within(workflow).findByRole("button", { name: /海边\.png 颜色分 0\.91/ });
+    expect(api.fetchSimilarAssetSearch).toHaveBeenCalledWith(library.id, asset.id, "color");
+    expect(screen.getByRole("button", { name: "选择 晚霞.png" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(workflow).getAllByText("当前图库").length).toBeGreaterThan(0);
+  });
+
   it("keeps the explicit selection while focusing a similar-image result", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
@@ -2122,22 +2663,27 @@ describe("PhotoOrganizer application shell", () => {
       page: 1,
       pageSize: 200,
     });
-    api.fetchSimilarAssets.mockResolvedValue([{ ...secondAsset, similarity: 0.91 }]);
+    api.fetchSimilarAssetSearch.mockResolvedValue({
+      dimension: "color",
+      items: [{ ...secondAsset, similarity: 0.91 }],
+      candidateCount: 1,
+      omittedCount: 0,
+      truncated: false,
+    });
     render(<App />);
 
     await screen.findByRole("button", { name: "选择 晚霞.png" });
     await user.click(screen.getByRole("button", { name: "选择 晚霞.png" }));
     await user.click(screen.getByRole("button", { name: "找相似" }));
     const workflow = screen.getByRole("region", { name: "查找与审阅" });
-    await user.click(within(workflow).getByRole("button", { name: "查找当前图片的相似项" }));
-    await within(workflow).findByRole("button", { name: /海边\.png 91%/ });
-    await user.click(within(workflow).getByRole("button", { name: /海边\.png 91%/ }));
+    await within(workflow).findByRole("button", { name: /海边\.png 颜色分 0\.91/ });
+    await user.click(within(workflow).getByRole("button", { name: /海边\.png 颜色分 0\.91/ }));
 
     expect(screen.getByRole("button", { name: "取消选择 晚霞.png" })).toHaveAttribute(
       "aria-pressed",
       "true",
     );
-    expect(within(workflow).getByText(/显式选择范围/)).toBeInTheDocument();
+    expect(within(workflow).getAllByText("当前图库").length).toBeGreaterThan(0);
   });
 
   it("keeps a multi-selection when moving from similar review to compare", async () => {
@@ -2149,7 +2695,13 @@ describe("PhotoOrganizer application shell", () => {
       page: 1,
       pageSize: 200,
     });
-    api.fetchSimilarAssets.mockResolvedValue([{ ...secondAsset, similarity: 0.91 }]);
+    api.fetchSimilarAssetSearch.mockResolvedValue({
+      dimension: "color",
+      items: [{ ...secondAsset, similarity: 0.91 }],
+      candidateCount: 1,
+      omittedCount: 0,
+      truncated: false,
+    });
     render(<App />);
 
     await screen.findByRole("button", { name: "选择 晚霞.png" });
@@ -2158,8 +2710,7 @@ describe("PhotoOrganizer application shell", () => {
     await user.click(screen.getByRole("button", { name: "找相似" }));
 
     const workflow = screen.getByRole("region", { name: "查找与审阅" });
-    await user.click(within(workflow).getByRole("button", { name: "查找当前图片的相似项" }));
-    await within(workflow).findByRole("button", { name: /海边\.png 91%/ });
+    await within(workflow).findByRole("button", { name: /海边\.png 颜色分 0\.91/ });
     await user.click(screen.getByRole("button", { name: "比较" }));
 
     expect(await screen.findByRole("heading", { name: "双图 / 四图比较" })).toBeInTheDocument();
@@ -2184,7 +2735,13 @@ describe("PhotoOrganizer application shell", () => {
       page: 1,
       pageSize: 200,
     });
-    api.fetchSimilarAssets.mockResolvedValue([{ ...secondAsset, similarity: 0.91 }]);
+    api.fetchSimilarAssetSearch.mockResolvedValue({
+      dimension: "color",
+      items: [{ ...secondAsset, similarity: 0.91 }],
+      candidateCount: 1,
+      omittedCount: 0,
+      truncated: false,
+    });
     render(<App />);
 
     await screen.findByRole("button", { name: "选择 晚霞.png" });
@@ -2193,8 +2750,7 @@ describe("PhotoOrganizer application shell", () => {
     await user.click(screen.getByRole("button", { name: "找相似" }));
 
     const workflow = screen.getByRole("region", { name: "查找与审阅" });
-    await user.click(within(workflow).getByRole("button", { name: "查找当前图片的相似项" }));
-    await within(workflow).findByRole("button", { name: /海边\.png 91%/ });
+    await within(workflow).findByRole("button", { name: /海边\.png 颜色分 0\.91/ });
     await user.click(screen.getByRole("button", { name: "比较" }));
 
     const details = screen.getByRole("complementary", { name: "图片详情" });
@@ -3137,6 +3693,186 @@ describe("PhotoOrganizer application shell", () => {
     await waitFor(() => expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument());
   });
 
+  it("selects every asset matching the current query across API pages", async () => {
+    const user = userEvent.setup();
+    const matches = Array.from({ length: 501 }, (_, index) => ({
+      ...asset,
+      id: 1_000 + index,
+      fileName: `匹配-${index}.png`,
+      absolutePath: `C:\\fixtures\\中文 图库\\匹配-${index}.png`,
+      relativePath: `匹配-${index}.png`,
+    }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      if (query.pageSize === 500) {
+        const start = (query.page - 1) * query.pageSize;
+        return Promise.resolve({
+          items: matches.slice(start, start + query.pageSize),
+          total: matches.length,
+          page: query.page,
+          pageSize: query.pageSize,
+        });
+      }
+      return Promise.resolve({ items: [asset], total: matches.length, page: 1, pageSize: 120 });
+    });
+    render(<App />);
+
+    expect(await screen.findByText("全部匹配 501 张")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "选择全部匹配" }));
+
+    expect(await screen.findByText("已选择 501 张")).toBeInTheDocument();
+    expect(api.fetchAssets).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, pageSize: 500 }),
+    );
+    expect(api.fetchAssets).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 2, pageSize: 500 }),
+    );
+  });
+
+  it("does not apply full-query selection after the query changes", async () => {
+    const user = userEvent.setup();
+    let resolveFullQuery:
+      | ((page: { items: AssetListItem[]; total: number; page: number; pageSize: number }) => void)
+      | undefined;
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      if (query.pageSize === 500) {
+        return new Promise((resolve) => {
+          resolveFullQuery = resolve;
+        });
+      }
+      return Promise.resolve({ items: [asset], total: 1, page: 1, pageSize: 120 });
+    });
+    render(<App />);
+
+    await screen.findByRole("button", { name: "晚霞.png" });
+    await user.click(screen.getByRole("button", { name: "选择全部匹配" }));
+    await waitFor(() => expect(resolveFullQuery).toBeDefined());
+    fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "海边" } });
+    await waitFor(() => expect(screen.getByLabelText("搜索图片")).toHaveValue("海边"));
+
+    await act(async () => {
+      resolveFullQuery?.({ items: [asset], total: 1, page: 1, pageSize: 500 });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择全部匹配" })).not.toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+  });
+
+  it("does not apply full-query selection after a terminal refresh", async () => {
+    const user = userEvent.setup();
+    let resolveFullQuery:
+      | ((page: { items: AssetListItem[]; total: number; page: number; pageSize: number }) => void)
+      | undefined;
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      if (query.pageSize === 500) {
+        return new Promise((resolve) => {
+          resolveFullQuery = resolve;
+        });
+      }
+      return Promise.resolve({ items: [asset], total: 1, page: 1, pageSize: 120 });
+    });
+    render(<App />);
+
+    await screen.findByRole("button", { name: "晚霞.png" });
+    await user.click(screen.getByRole("button", { name: "选择全部匹配" }));
+    await waitFor(() => expect(resolveFullQuery).toBeDefined());
+    act(() => {
+      progressListener?.({
+        taskId: "scan-refresh",
+        libraryId: library.id,
+        status: "cancelled",
+        stage: "processing",
+        discovered: 1,
+        processed: 0,
+        succeeded: 0,
+        failed: 0,
+        skipped: 0,
+        missing: 0,
+        currentPath: null,
+        error: null,
+      });
+    });
+    await waitFor(() =>
+      expect(
+        api.fetchAssets.mock.calls.filter(([query]) => query.pageSize === 120).length,
+      ).toBeGreaterThan(1),
+    );
+
+    await act(async () => {
+      resolveFullQuery?.({ items: [asset], total: 1, page: 1, pageSize: 500 });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument();
+  });
+
+  it("cancels a pending full-query selection when the user clears selection", async () => {
+    const user = userEvent.setup();
+    let resolveFullQuery:
+      | ((page: { items: AssetListItem[]; total: number; page: number; pageSize: number }) => void)
+      | undefined;
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      if (query.pageSize === 500) {
+        return new Promise((resolve) => {
+          resolveFullQuery = resolve;
+        });
+      }
+      return Promise.resolve({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 120 });
+    });
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "选择 晚霞.png" }));
+    await user.click(screen.getByRole("button", { name: "选择全部匹配" }));
+    await waitFor(() => expect(resolveFullQuery).toBeDefined());
+    await user.click(screen.getAllByRole("button", { name: "清除选择" })[0]);
+
+    await act(async () => {
+      resolveFullQuery?.({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 500 });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument();
+    expect(screen.queryByText("已选择 2 张")).not.toBeInTheDocument();
+  });
+
+  it("keeps the previous explicit selection when a full-query page fails", async () => {
+    const user = userEvent.setup();
+    const matches = Array.from({ length: 501 }, (_, index) => ({ ...asset, id: 1_000 + index }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      if (query.pageSize === 500) {
+        if (query.page === 2) return Promise.reject(new Error("later page failed"));
+        return Promise.resolve({
+          items: matches.slice(0, 500),
+          total: matches.length,
+          page: 1,
+          pageSize: 500,
+        });
+      }
+      return Promise.resolve({
+        items: [asset, secondAsset],
+        total: matches.length,
+        page: 1,
+        pageSize: 120,
+      });
+    });
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "选择 晚霞.png" }));
+    await user.click(screen.getByRole("button", { name: "选择全部匹配" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("later page failed");
+    expect(screen.getByText("已选择 1 张")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择全部匹配" })).toBeEnabled();
+  });
+
   it("surfaces startup errors without hiding the import affordance", async () => {
     api.fetchLibraries.mockRejectedValue(new Error("database unavailable"));
     render(<App />);
@@ -3240,7 +3976,7 @@ describe("PhotoOrganizer application shell", () => {
     );
     expect(screen.queryByRole("navigation", { name: "图库分页" })).not.toBeInTheDocument();
     await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "screen"));
-    expect(api.fetchPreview).not.toHaveBeenCalledWith(12, "original");
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "original"));
     expect(api.fetchPreview).not.toHaveBeenCalledWith(13, "original");
     const previewStage = screen.getByAltText(asset.fileName).closest<HTMLElement>(".zoom-stage");
     expect(previewStage).not.toBeNull();
@@ -3288,7 +4024,7 @@ describe("PhotoOrganizer application shell", () => {
     await waitFor(() => expect(zoomLabel?.textContent).toBe(zoomBeforeWheel));
     expect(
       api.fetchPreview.mock.calls.filter((call) => call[0] === 13 && call[1] === "original"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
     expect(api.fetchPreview).toHaveBeenCalledWith(13, "screen");
     expect(screen.getByRole("button", { name: "海边.png" })).toHaveAttribute(
       "aria-current",

@@ -8,6 +8,7 @@ import type {
   SemanticGroupSummary,
   SemanticLabelDescriptor,
 } from "../types";
+import { primaryCategoryOptions } from "../classificationLabels";
 import { ColorRangeFilter } from "./ColorRangeFilter";
 import { BooksIcon, ChevronIcon, FolderIcon, HeartFolderIcon, LibraryIcon } from "./Icons";
 import { RangePair } from "./RangePair";
@@ -534,7 +535,10 @@ export function Sidebar(props: SidebarProps) {
               <SemanticFilterSection
                 title="拍摄题材"
                 categoryGroup="scene"
-                labels={catalog.filter((label) => label.categoryGroup === "scene")}
+                labels={primaryCategoryOptions(catalog).map(({ value, label }) => ({
+                  id: value,
+                  displayName: label,
+                }))}
                 filter={filter}
                 groups={groups}
                 onFilterChange={onFilterChange}
@@ -1107,7 +1111,7 @@ function SemanticFilterSection({
   onFilterChange,
 }: {
   title: string;
-  labels: SemanticLabelDescriptor[];
+  labels: Array<Pick<SemanticLabelDescriptor, "id" | "displayName">>;
   categoryGroup: string;
   filter: AssetFilter;
   groups: SemanticGroupSummary[];

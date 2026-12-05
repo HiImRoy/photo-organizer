@@ -46,6 +46,8 @@ import type {
   SemanticRuntimeStatus,
   SubjectRuntimeStatus,
   SimilarAsset,
+  SimilarAssetSearchResponse,
+  SimilarityDimension,
   SimilarityClusterResponse,
   WorkflowAsset,
   TargetParentGrantResponse,
@@ -866,6 +868,55 @@ export async function fetchSimilarAssets(
     assetId,
     limit: options.limit ?? 80,
     minimumSimilarity: options.minimumSimilarity ?? 0.7,
+  });
+}
+
+export async function fetchSimilarAssetSearch(
+  libraryId: number,
+  assetId: number,
+  dimension: SimilarityDimension,
+  options: { limit?: number } = {},
+): Promise<SimilarAssetSearchResponse> {
+  const limit = options.limit ?? 80;
+  const visual = await getVisualFixture();
+  if (visual) {
+    const candidates = visual.fixture.assets
+      .filter((asset) => asset.libraryId === libraryId && asset.id !== assetId)
+      .slice(0, limit)
+      .map((asset, index, all): SimilarAsset => ({
+        id: asset.id,
+        libraryId: asset.libraryId,
+        fileName: asset.fileName,
+        extension: asset.extension,
+        fileSize: asset.fileSize,
+        width: asset.width,
+        height: asset.height,
+        captureTime: asset.captureTime,
+        rating: asset.rating,
+        colorLabel: asset.colorLabel,
+        isFavorite: false,
+        thumbnailAvailable: asset.thumbnailAvailable,
+        similarity: Math.max(0.62, 0.96 - index / Math.max(all.length, 1) / 2),
+      }));
+    const candidateCount = visual.fixture.assets.filter(
+      (asset) => asset.libraryId === libraryId && asset.id !== assetId,
+    ).length;
+    return {
+      dimension,
+      items: candidates,
+      candidateCount,
+      omittedCount: 0,
+      truncated: candidateCount > candidates.length,
+    };
+  }
+  if (!desktopRuntime) {
+    return { dimension, items: [], candidateCount: 0, omittedCount: 0, truncated: false };
+  }
+  return invoke<SimilarAssetSearchResponse>("search_similar_assets", {
+    libraryId,
+    assetId,
+    dimension,
+    limit,
   });
 }
 

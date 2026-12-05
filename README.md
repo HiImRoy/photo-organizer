@@ -87,6 +87,7 @@ npm.cmd install
    这是依赖自身的 engine 警告，与启动器检查的项目最低版本不同。依赖已同步时，日常启动不会运行
    `npm install`，也就不会重复显示该警告。该警告不会被隐藏。
 4. 前端构建通过后，脚本会使用手动 Tauri 配置启动桌面窗口。该配置将 `beforeDevCommand` 设为 `null`，并通过 `--no-dev-server` 禁止启动开发服务器；默认 WebView2 兼容参数不包含 `--no-sandbox`。
+   Tauri 启动阶段会按需编译 Rust；整个流程使用当前本地工作树，不会自动执行 `git pull`。
 5. 构建或桌面启动失败时，脚本会返回对应命令的非零退出码。
 
 也可以从终端运行：

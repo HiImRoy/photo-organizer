@@ -6,6 +6,7 @@ import {
   classificationSourceLabel,
   classificationValueLabel,
   classificationValuesLabel,
+  isRetiredPrimaryCategoryId,
   primaryCategoryOptions,
 } from "../classificationLabels";
 import { formatBytes, formatDate, formatPercent } from "../format";
@@ -15,6 +16,7 @@ import type {
   ClassificationFieldDescriptor,
   ManualColorLabel,
   SemanticLabelDescriptor,
+  SemanticLabelResult,
   SemanticRuntimeStatus,
   SubjectRuntimeStatus,
 } from "../types";
@@ -54,6 +56,11 @@ export function DetailPanel({
   onUpdateRating,
   onUpdateColorLabel,
 }: DetailPanelProps) {
+  const visibleSemanticLabels = asset
+    ? semanticLabelsForDisplay(asset.semanticLabels, catalog ?? [])
+    : [];
+  const automaticOther = asset ? isAutomaticOther(asset) : false;
+
   return (
     <aside className="right-panel" aria-label="图片详情">
       <div className="right-panel-card">
@@ -162,19 +169,19 @@ export function DetailPanel({
             />
 
             <DetailSection title="语义标签" trailing={semanticStateLabel(asset.semanticStatus)}>
-              {asset.semanticLabels.length ? (
+              {visibleSemanticLabels.length ? (
                 <div className="semantic-detail-list">
-                  {isVirtualAbstract(asset) ? (
+                  {automaticOther ? (
                     <div className="semantic-rejection-state">
                       <span>
-                        抽象艺术
-                        <small>低置信归类</small>
+                        其他（含抽象）
+                        <small>未命中当前题材</small>
                       </span>
                       <strong>—</strong>
-                      <p>没有任何模型相似度分数达到可靠题材条件，已归入抽象艺术。</p>
+                      <p>分析已完成，没有命中四个当前题材；已归入“其他（含抽象）”。</p>
                     </div>
                   ) : null}
-                  {asset.semanticLabels.map((label) => (
+                  {visibleSemanticLabels.map((label) => (
                     <div key={label.labelId}>
                       <span>
                         {label.displayName}
@@ -193,8 +200,8 @@ export function DetailPanel({
                 <div className="semantic-empty">
                   {asset.semanticStatus === "failed"
                     ? asset.semanticError
-                    : isVirtualAbstract(asset)
-                      ? "分析完成，但没有达到可靠置信度；已归入抽象艺术。"
+                    : automaticOther
+                      ? "分析已完成，没有命中四个当前题材；已归入“其他（含抽象）”。"
                       : "尚无真实语义分析结果"}
                 </div>
               )}
@@ -598,10 +605,31 @@ function semanticGroupLabel(group: string) {
   }
 }
 
-function isVirtualAbstract(asset: AssetListItem) {
+function semanticLabelsForDisplay(
+  labels: SemanticLabelResult[],
+  catalog: SemanticLabelDescriptor[],
+): SemanticLabelResult[] {
+  const activeIds = new Set(primaryCategoryOptions(catalog).map((option) => option.value));
+  const activeTaxonomyVersions = new Set(
+    catalog
+      .filter(
+        (label) =>
+          label.categoryGroup === "scene" && label.isPrimaryCategory && activeIds.has(label.id),
+      )
+      .map((label) => label.taxonomyVersion),
+  );
+
+  return labels.filter(
+    (label) =>
+      !isRetiredPrimaryCategoryId(label.labelId) ||
+      !activeTaxonomyVersions.has(label.taxonomyVersion),
+  );
+}
+
+function isAutomaticOther(asset: AssetListItem) {
   return (
     asset.semanticStatus === "completed" &&
-    asset.classification.primaryCategory.effective === "photo_abstract" &&
-    !asset.semanticLabels.some((label) => label.isPrimary)
+    asset.classification.primaryCategory.source === "auto" &&
+    asset.classification.primaryCategory.effective === "photo_other"
   );
 }

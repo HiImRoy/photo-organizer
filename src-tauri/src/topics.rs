@@ -13,10 +13,16 @@ pub struct TopicLabelDefinition {
     pub threshold: f32,
 }
 
-pub const TAXONOMY_VERSION: &str = "photo-organizer-photography-topics-v5";
+pub const TAXONOMY_VERSION: &str = "photo-organizer-photography-topics-v7";
 pub const SCORE_MARGIN: f32 = 0.035;
 pub const MAX_RAW_CANDIDATES: usize = 16;
 pub const PORTRAIT_SUBJECT_SCORE_THRESHOLD: f32 = 0.55;
+pub const ACTIVE_TOPIC_IDS: [&str; 4] = [
+    "photo_portrait",
+    "photo_landscape",
+    "photo_wildlife",
+    "photo_still_life",
+];
 
 const PORTRAIT_PROMPTS: &[&str] = &[
     "a portrait photograph",
@@ -27,11 +33,6 @@ const LANDSCAPE_PROMPTS: &[&str] = &[
     "a landscape photograph",
     "a scenic nature landscape photograph",
     "a mountain, coast, or open landscape photograph",
-];
-const STREET_PROMPTS: &[&str] = &[
-    "street photography",
-    "a candid street photograph",
-    "an urban public space",
 ];
 const ARCHITECTURE_PROMPTS: &[&str] = &[
     "architecture",
@@ -53,21 +54,14 @@ const MACRO_PROMPTS: &[&str] = &[
     "a flower or plant",
     "botanical photography",
 ];
-const VEHICLE_PROMPTS: &[&str] = &[
-    "a vehicle photograph",
-    "an automobile or motorcycle",
-    "a train, boat, or aircraft",
-];
 const ABSTRACT_PROMPTS: &[&str] = &[
     "an abstract image",
     "shapes, patterns, and textures",
     "experimental art",
 ];
 
-/// Active labels are deliberately limited to visual photographic genres that
-/// are useful during an individual photographer's cull. They are mutually
-/// exclusive at the primary-category layer; object-level subjects are kept in
-/// the separate subject layer.
+/// The complete scoring bank stays stable for compatible historical evidence.
+/// Only `ACTIVE_TOPIC_IDS` take part in the production primary decision.
 pub const TOPIC_LABELS: &[TopicLabelDefinition] = &[
     TopicLabelDefinition {
         id: "photo_portrait",
@@ -80,12 +74,6 @@ pub const TOPIC_LABELS: &[TopicLabelDefinition] = &[
         display_name: "风光",
         prompts: LANDSCAPE_PROMPTS,
         threshold: 0.18,
-    },
-    TopicLabelDefinition {
-        id: "photo_street",
-        display_name: "街拍",
-        prompts: STREET_PROMPTS,
-        threshold: 0.19,
     },
     TopicLabelDefinition {
         id: "photo_architecture",
@@ -109,12 +97,6 @@ pub const TOPIC_LABELS: &[TopicLabelDefinition] = &[
         id: "photo_macro",
         display_name: "植物",
         prompts: MACRO_PROMPTS,
-        threshold: 0.22,
-    },
-    TopicLabelDefinition {
-        id: "photo_vehicle",
-        display_name: "交通工具",
-        prompts: VEHICLE_PROMPTS,
         threshold: 0.22,
     },
     TopicLabelDefinition {
@@ -182,6 +164,36 @@ pub fn label_index(label_id: &str) -> Option<usize> {
     TOPIC_LABELS.iter().position(|label| label.id == label_id)
 }
 
+pub fn is_active_topic_id(label_id: &str) -> bool {
+    ACTIVE_TOPIC_IDS.contains(&label_id)
+}
+
+pub fn active_topic_labels() -> impl Iterator<Item = &'static TopicLabelDefinition> {
+    ACTIVE_TOPIC_IDS
+        .iter()
+        .filter_map(|id| TOPIC_LABELS.iter().find(|label| label.id == *id))
+}
+
+/// Select a single production topic from the active four while retaining the
+/// original seven-topic score bank for inference and historical projection.
+pub fn select_active_primary(scores: &[f32]) -> Option<(usize, f32)> {
+    let mut ranked = scores
+        .iter()
+        .enumerate()
+        .filter_map(|(index, score)| {
+            TOPIC_LABELS
+                .get(index)
+                .filter(|label| is_active_topic_id(label.id))
+                .map(|label| (index, *score, label))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by(|left, right| right.1.total_cmp(&left.1).then(left.0.cmp(&right.0)));
+    let (top_index, top_score, top_label) = ranked.first().copied()?;
+    let second_score = ranked.get(1).map(|(_, score, _)| *score).unwrap_or(0.0);
+    (top_score >= top_label.threshold && top_score - second_score >= SCORE_MARGIN)
+        .then_some((top_index, top_score))
+}
+
 pub fn portrait_gate_allows(subject_score: f32, crop_topic_score: f32, crop_margin: f32) -> bool {
     subject_score.is_finite()
         && crop_topic_score.is_finite()
@@ -205,7 +217,7 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), TOPIC_LABELS.len());
         assert!(TOPIC_LABELS.iter().all(|label| label.prompts.len() >= 3));
-        assert!(prompt_specs().len() >= TOPIC_LABELS.len() * 3);
+        assert_eq!(prompt_specs().len(), TOPIC_LABELS.len() * 3);
         assert_eq!(
             TOPIC_LABELS
                 .iter()
@@ -217,25 +229,15 @@ mod tests {
         assert_eq!(
             TOPIC_LABELS
                 .iter()
-                .find(|label| label.id == "photo_vehicle")
-                .unwrap()
-                .display_name,
-            "交通工具"
-        );
-        assert_eq!(
-            TOPIC_LABELS
-                .iter()
                 .map(|label| label.id)
                 .collect::<Vec<_>>(),
             vec![
                 "photo_portrait",
                 "photo_landscape",
-                "photo_street",
                 "photo_architecture",
                 "photo_still_life",
                 "photo_wildlife",
                 "photo_macro",
-                "photo_vehicle",
                 "photo_abstract",
             ]
         );
@@ -246,14 +248,6 @@ mod tests {
                 .unwrap()
                 .display_name,
             "风光"
-        );
-        assert_eq!(
-            TOPIC_LABELS
-                .iter()
-                .find(|label| label.id == "photo_street")
-                .unwrap()
-                .display_name,
-            "街拍"
         );
         assert_eq!(
             TOPIC_LABELS
@@ -279,6 +273,61 @@ mod tests {
                 .iter()
                 .any(|label| label.id == "photo_document")
         );
+    }
+
+    #[test]
+    fn seven_topic_scoring_bank_keeps_existing_thresholds_and_active_four() {
+        let thresholds = TOPIC_LABELS
+            .iter()
+            .map(|label| (label.id, label.threshold))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            thresholds,
+            vec![
+                ("photo_portrait", 0.22),
+                ("photo_landscape", 0.18),
+                ("photo_architecture", 0.19),
+                ("photo_still_life", 0.21),
+                ("photo_wildlife", 0.22),
+                ("photo_macro", 0.22),
+                ("photo_abstract", 0.21),
+            ]
+        );
+        assert_eq!(SCORE_MARGIN, 0.035);
+        assert_eq!(
+            active_topic_labels()
+                .map(|label| label.id)
+                .collect::<Vec<_>>(),
+            vec![
+                "photo_portrait",
+                "photo_landscape",
+                "photo_wildlife",
+                "photo_still_life",
+            ]
+        );
+        assert_eq!(label_index("photo_architecture"), Some(2));
+        assert_eq!(label_index("photo_macro"), Some(5));
+        assert_eq!(label_index("photo_abstract"), Some(6));
+        assert_eq!(prompt_specs().len(), 21);
+    }
+
+    #[test]
+    fn active_primary_ignores_retired_scores_and_keeps_threshold_and_margin() {
+        let mut scores = vec![0.01; TOPIC_LABELS.len()];
+        scores[label_index("photo_landscape").unwrap()] = 0.30;
+        scores[label_index("photo_architecture").unwrap()] = 0.95;
+        assert_eq!(
+            select_active_primary(&scores),
+            Some((label_index("photo_landscape").unwrap(), 0.30))
+        );
+
+        scores[label_index("photo_landscape").unwrap()] = 0.17;
+        assert_eq!(select_active_primary(&scores), None);
+
+        scores[label_index("photo_landscape").unwrap()] = 0.30;
+        scores[label_index("photo_portrait").unwrap()] = 0.28;
+        assert_eq!(select_active_primary(&scores), None);
     }
 
     #[test]

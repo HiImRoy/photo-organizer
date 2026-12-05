@@ -42,7 +42,7 @@ use crate::workflow::{
     BrowseNode, CollectionDeleteMode, CollectionDetail, CollectionMembershipMutation,
     CollectionSummary, DuplicateGroup, EditExportPlan, EditExportResult, EditRecipe,
     EditRollbackPlan, FaceFeatureStatus, LocalSearchResponse, SimilarAsset,
-    SimilarityClusterResponse, WorkflowAsset,
+    SimilarAssetSearchResponse, SimilarityClusterResponse, SimilarityDimension, WorkflowAsset,
 };
 
 pub struct AppState {
@@ -1310,7 +1310,7 @@ pub fn get_gpu_capabilities(state: State<'_, AppState>) -> crate::gpu::GpuCapabi
 }
 
 #[tauri::command]
-pub fn prepare_semantic_model(
+pub async fn prepare_semantic_model(
     topic_model: Option<String>,
     backend: Option<String>,
     state: State<'_, AppState>,
@@ -1322,18 +1322,28 @@ pub fn prepare_semantic_model(
     )
     .ok_or_else(|| "不支持的题材模型，当前 MVP 仅支持 SigLIP 2 Base。".to_string())?;
     let requested_backend = crate::semantic::ExecutionBackend::parse(backend.as_deref());
-    prepare_semantic_runtime(
-        SemanticPreparationContext {
-            paths: &state.paths,
-            repository: &state.repository,
-            classifier_slot: &state.semantic,
-            published_status: &state.semantic_status,
-            preparation: &state.semantic_preparation,
-            gpu_provider: &state.gpu_provider,
-        },
-        topic_model,
-        requested_backend,
-    )
+    let paths = state.paths.clone();
+    let repository = state.repository.clone();
+    let classifier_slot = state.semantic.clone();
+    let published_status = state.semantic_status.clone();
+    let preparation = state.semantic_preparation.clone();
+    let gpu_provider = state.gpu_provider.clone();
+
+    run_model_preparation("semantic", move || {
+        prepare_semantic_runtime(
+            SemanticPreparationContext {
+                paths: &paths,
+                repository: &repository,
+                classifier_slot: &classifier_slot,
+                published_status: &published_status,
+                preparation: &preparation,
+                gpu_provider: &gpu_provider,
+            },
+            topic_model,
+            requested_backend,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1342,19 +1352,38 @@ pub fn get_subject_status(state: State<'_, AppState>) -> Result<SubjectRuntimeSt
 }
 
 #[tauri::command]
-pub fn prepare_subject_model(
+pub async fn prepare_subject_model(
     backend: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<SubjectRuntimeStatus, String> {
     let requested_backend = crate::semantic::ExecutionBackend::parse(backend.as_deref());
-    prepare_subject_runtime(
-        &state.paths,
-        &state.subject,
-        &state.subject_status,
-        &state.subject_preparation,
-        &state.gpu_provider,
-        requested_backend,
-    )
+    let paths = state.paths.clone();
+    let classifier_slot = state.subject.clone();
+    let published_status = state.subject_status.clone();
+    let preparation = state.subject_preparation.clone();
+    let gpu_provider = state.gpu_provider.clone();
+
+    run_model_preparation("subject", move || {
+        prepare_subject_runtime(
+            &paths,
+            &classifier_slot,
+            &published_status,
+            &preparation,
+            &gpu_provider,
+            requested_backend,
+        )
+    })
+    .await
+}
+
+async fn run_model_preparation<T, F>(model_kind: &'static str, operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|error| format!("{model_kind} model preparation task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -2037,6 +2066,29 @@ pub async fn find_similar_assets(
 }
 
 #[tauri::command]
+pub async fn search_similar_assets(
+    library_id: i64,
+    asset_id: i64,
+    dimension: SimilarityDimension,
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<SimilarAssetSearchResponse, String> {
+    let repository = state.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        workflow::search_similar_assets(
+            &repository,
+            library_id,
+            asset_id,
+            dimension,
+            limit.unwrap_or(80),
+        )
+    })
+    .await
+    .map_err(|error| format!("similarity search task failed: {error}"))?
+    .map_err(ipc_error)
+}
+
+#[tauri::command]
 pub async fn build_similarity_clusters(
     library_id: i64,
     threshold: Option<f32>,
@@ -2477,6 +2529,62 @@ fn ipc_error(error: impl std::fmt::Display) -> String {
 mod tests {
     use super::*;
     use rusqlite::params;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn model_preparation_runs_off_executor_and_propagates_results() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let preparation = tauri::async_runtime::spawn(async move {
+            let executor_thread = std::thread::current().id();
+            run_model_preparation("semantic", move || {
+                assert_ne!(
+                    std::thread::current().id(),
+                    executor_thread,
+                    "model preparation must leave its async executor thread"
+                );
+                entered_tx.send(()).expect("signal blocking worker entered");
+                release_rx.recv().expect("wait for blocking worker release");
+                Ok::<_, String>("ready")
+            })
+            .await
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("blocking worker should start");
+        let (heartbeat_tx, heartbeat_rx) = mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            heartbeat_tx
+                .send(())
+                .expect("signal async executor heartbeat");
+        });
+        heartbeat_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("async executor should remain responsive during model preparation");
+
+        release_tx.send(()).expect("release blocking worker");
+        assert_eq!(
+            tauri::async_runtime::block_on(preparation).expect("preparation task"),
+            Ok("ready")
+        );
+
+        let failure = tauri::async_runtime::block_on(run_model_preparation("subject", || {
+            Err::<(), _>("model load failed".to_owned())
+        }));
+        assert_eq!(failure.expect_err("operation error"), "model load failed");
+
+        let join_error = tauri::async_runtime::block_on(run_model_preparation(
+            "semantic",
+            || -> Result<(), String> { panic!("test blocking worker panic") },
+        ));
+        assert!(
+            join_error
+                .expect_err("worker panic must be returned as a join error")
+                .contains("semantic model preparation task failed")
+        );
+    }
 
     #[test]
     fn preview_cache_cleanup_handles_large_cache_in_one_pass_and_keeps_source_files() {

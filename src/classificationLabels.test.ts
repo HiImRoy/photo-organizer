@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   auxiliaryTagOptions,
+  canonicalClassificationValue,
   classificationSourceLabel,
   classificationValueLabel,
   COLOR_OPTIONS,
@@ -45,14 +46,13 @@ describe("classification display labels", () => {
   });
 
   it("exposes selectable Chinese options instead of free text values", () => {
-    expect(primaryCategoryOptions([])).toContainEqual({
-      value: "photo_landscape",
-      label: "风光",
-    });
-    expect(primaryCategoryOptions([])).toContainEqual({
-      value: "photo_still_life",
-      label: "静物特写",
-    });
+    expect(primaryCategoryOptions([])).toEqual([
+      { value: "photo_portrait", label: "人像" },
+      { value: "photo_landscape", label: "风光" },
+      { value: "photo_wildlife", label: "动物" },
+      { value: "photo_still_life", label: "静物特写" },
+      { value: "photo_other", label: "其他（含抽象）" },
+    ]);
     expect(primaryCategoryOptions([])).not.toContainEqual({
       value: "photo_food",
       label: "美食",
@@ -93,6 +93,16 @@ describe("classification display labels", () => {
     expect(classificationValueLabel("food", "tag")).toBe("食物");
     expect(classificationValueLabel("unknown", "primary")).toBe("未分类（历史标签）");
     expect(classificationValueLabel("photo_documentary", "primary")).toBe("纪实（历史标签）");
+    expect(classificationValueLabel("photo_street", "primary")).toBe("街拍");
+    expect(classificationValueLabel("street", "primary")).toBe("街拍");
+    expect(classificationValueLabel("photo_vehicle", "primary")).toBe("交通工具");
+    expect(classificationValueLabel("vehicle", "primary")).toBe("交通工具");
+    expect(classificationValueLabel("photo_architecture", "primary")).toBe("建筑");
+    expect(classificationValueLabel("photo_macro", "primary")).toBe("植物");
+    expect(classificationValueLabel("photo_abstract", "primary")).toBe("抽象艺术");
+    expect(classificationValueLabel("abstract", "primary")).toBe("抽象艺术");
+    expect(classificationValueLabel("photo_other", "primary")).toBe("其他（含抽象）");
+    expect(canonicalClassificationValue("photo_abstract", "primary")).toBe("photo_abstract");
   });
 
   it("keeps active option sets closed even when catalog contains legacy values", () => {
@@ -108,6 +118,38 @@ describe("classification display labels", () => {
       {
         id: "photo_street",
         displayName: "街拍",
+        categoryGroup: "scene",
+        threshold: 0.2,
+        isPrimaryCategory: true,
+        taxonomyVersion: "current",
+      },
+      {
+        id: "photo_vehicle",
+        displayName: "交通工具",
+        categoryGroup: "scene",
+        threshold: 0.22,
+        isPrimaryCategory: true,
+        taxonomyVersion: "current",
+      },
+      {
+        id: "photo_architecture",
+        displayName: "建筑",
+        categoryGroup: "scene",
+        threshold: 0.2,
+        isPrimaryCategory: true,
+        taxonomyVersion: "current",
+      },
+      {
+        id: "photo_macro",
+        displayName: "植物",
+        categoryGroup: "scene",
+        threshold: 0.2,
+        isPrimaryCategory: true,
+        taxonomyVersion: "current",
+      },
+      {
+        id: "photo_abstract",
+        displayName: "抽象艺术",
         categoryGroup: "scene",
         threshold: 0.2,
         isPrimaryCategory: true,
@@ -134,14 +176,23 @@ describe("classification display labels", () => {
     expect(primaryCategoryOptions(catalog, "photo_food")).toEqual([
       { value: "photo_portrait", label: "人像" },
       { value: "photo_landscape", label: "风光" },
-      { value: "photo_street", label: "街拍" },
-      { value: "photo_architecture", label: "建筑" },
-      { value: "photo_still_life", label: "静物特写" },
       { value: "photo_wildlife", label: "动物" },
-      { value: "photo_macro", label: "植物" },
-      { value: "photo_vehicle", label: "交通工具" },
-      { value: "photo_abstract", label: "抽象艺术" },
+      { value: "photo_still_life", label: "静物特写" },
+      { value: "photo_other", label: "其他（含抽象）" },
     ]);
+    expect(primaryCategoryOptions(catalog, "photo_street")).not.toContainEqual({
+      value: "photo_street",
+      label: "街拍",
+    });
+    expect(primaryCategoryOptions(catalog, "vehicle")).not.toContainEqual({
+      value: "photo_vehicle",
+      label: "交通工具",
+    });
+    for (const retiredId of ["photo_architecture", "photo_macro", "photo_abstract"]) {
+      expect(primaryCategoryOptions(catalog)).not.toContainEqual(
+        expect.objectContaining({ value: retiredId }),
+      );
+    }
     expect(auxiliaryTagOptions(catalog, ["vehicle", "pet", "scenery"])).toEqual([
       { value: "single_person", label: "单人" },
       { value: "multiple_people", label: "多人" },

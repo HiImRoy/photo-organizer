@@ -20,7 +20,8 @@ describe("color hue strictness", () => {
   it("requires a matching dominant-color candidate at very high strictness", () => {
     expect(colorHueRequiresDominantMatch(0.79)).toBe(false);
     expect(colorHueRequiresDominantMatch(0.8)).toBe(true);
-    expect(colorHueFilterSummary(0.75)).toBe("全图目标色面积 ≥ 25%");
+    expect(colorHueFilterSummary(0.5)).toBe("全图目标色面积 ≥ 18% 或醒目强调色匹配");
+    expect(colorHueFilterSummary(0.75)).toBe("全图目标色面积 ≥ 25% 或醒目强调色匹配");
     expect(colorHueFilterSummary(0.8)).toBe("全图目标色面积 ≥ 26%；且主色候选须与所选色相一致");
   });
 

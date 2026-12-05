@@ -812,14 +812,18 @@ fn topic_score_and_margin(output: &SemanticAnalysisOutput, label_id: &str) -> Op
         .raw_similarities
         .iter()
         .find(|similarity| {
-            similarity.category_group == "topic_candidate" && similarity.label_id == label_id
+            similarity.category_group == "topic_candidate"
+                && similarity.label_id == label_id
+                && topics::is_active_topic_id(&similarity.label_id)
         })?
         .similarity;
     let strongest_other = output
         .raw_similarities
         .iter()
         .filter(|similarity| {
-            similarity.category_group == "topic_candidate" && similarity.label_id != label_id
+            similarity.category_group == "topic_candidate"
+                && similarity.label_id != label_id
+                && topics::is_active_topic_id(&similarity.label_id)
         })
         .map(|similarity| similarity.similarity)
         .max_by(f32::total_cmp)
@@ -2194,7 +2198,7 @@ mod tests {
     }
 
     #[test]
-    fn street_topic_and_animal_subject_keep_independent_layers() {
+    fn retired_street_topic_is_filtered_and_animal_subject_stays_independent() {
         let topic_output = SemanticAnalysisOutput {
             predictions: vec![crate::semantic::SemanticPrediction {
                 label_id: "photo_street".into(),
@@ -2220,14 +2224,10 @@ mod tests {
 
         let merged =
             crate::semantic::merge_topic_and_environment_predictions(Some(&topic_output), None);
-        assert_eq!(
-            merged
-                .iter()
-                .filter(|prediction| prediction.is_primary)
-                .map(|prediction| prediction.label_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["photo_street"]
-        );
+        assert!(merged.iter().all(|prediction| !prediction.is_primary));
+        assert!(!merged.iter().any(|prediction| {
+            prediction.label_id == "photo_street" || prediction.label_id == "street"
+        }));
         assert_eq!(subject_output.predictions[0].label_id, "animal");
         assert_eq!(subject_output.predictions[0].category_group, "subject");
         assert!(

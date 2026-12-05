@@ -17,7 +17,7 @@ use crate::{places365, topics};
 
 pub const MODEL_NAME: &str = "Places365-ResNet18";
 pub const MODEL_VERSION: &str = "onnx-2026-08-11";
-pub const ANALYSIS_VERSION: &str = "photo-organizer-semantic-topic-candidates-tinyclip-v2";
+pub const ANALYSIS_VERSION: &str = "photo-organizer-semantic-topic-candidates-tinyclip-v3";
 pub const TAXONOMY_VERSION: &str = topics::TAXONOMY_VERSION;
 pub const MODEL_FILE: &str = "resnet18_places365.onnx";
 pub const TOKENIZER_FILE: &str = "categories_places365.txt";
@@ -36,7 +36,10 @@ pub const TINYCLIP_TOKENIZER_SHA256: &str =
     "6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35";
 pub const SIGLIP2_MODEL_NAME: &str = "SigLIP2-Base-Patch16-224";
 pub const SIGLIP2_MODEL_VERSION: &str = "onnx-int8-2026-08-11";
-pub const SIGLIP2_ANALYSIS_VERSION: &str = "photo-organizer-semantic-topic-candidates-siglip2-v4";
+pub const SIGLIP2_ANALYSIS_VERSION: &str = "photo-organizer-semantic-topic-candidates-siglip2-v7";
+pub const SIGLIP2_LEGACY_ANALYSIS_VERSION_V6: &str =
+    "photo-organizer-semantic-topic-candidates-siglip2-v6";
+pub const SIGLIP2_LEGACY_TAXONOMY_VERSION_V6: &str = "photo-organizer-photography-topics-v6";
 pub const SIGLIP2_MODEL_FILE: &str = "model_int8.onnx";
 pub const SIGLIP2_TOKENIZER_FILE: &str = "tokenizer.json";
 pub const SIGLIP2_MODEL_SHA256: &str =
@@ -46,7 +49,7 @@ pub const SIGLIP2_TOKENIZER_SHA256: &str =
 pub const SIGLIP2_SO400M14_384_MODEL_NAME: &str = "SigLIP2-SO400M-Patch14-384";
 pub const SIGLIP2_SO400M14_384_MODEL_VERSION: &str = "onnx-int8-onnx-community-52dd3f8";
 pub const SIGLIP2_SO400M14_384_ANALYSIS_VERSION: &str =
-    "photo-organizer-semantic-topic-candidates-siglip2-so400m14-384-v1";
+    "photo-organizer-semantic-topic-candidates-siglip2-so400m14-384-v2";
 pub const SIGLIP2_SO400M14_384_RESOURCE_DIR: &str = "siglip2-so400m-patch14-384";
 pub const SIGLIP2_SO400M14_384_VISION_FILE: &str = "vision_model_int8.onnx";
 pub const SIGLIP2_SO400M14_384_TEXT_FILE: &str = "text_model_int8.onnx";
@@ -60,7 +63,7 @@ pub const SIGLIP2_SO400M14_384_SOURCE_URL: &str =
 pub const MOBILECLIP_MODEL_NAME: &str = "MobileCLIP-S0";
 pub const MOBILECLIP_MODEL_VERSION: &str = "onnx-int8-2026-08-11";
 pub const MOBILECLIP_ANALYSIS_VERSION: &str =
-    "photo-organizer-semantic-topic-candidates-mobileclip-s0-v1";
+    "photo-organizer-semantic-topic-candidates-mobileclip-s0-v2";
 pub const MOBILECLIP_VISION_FILE: &str = "vision_model_int8.onnx";
 pub const MOBILECLIP_TEXT_FILE: &str = "text_model_int8.onnx";
 pub const MOBILECLIP_TOKENIZER_FILE: &str = "tokenizer.json";
@@ -528,6 +531,13 @@ pub struct SemanticAnalysisOutput {
     pub raw_similarities: Vec<SemanticSimilarity>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Siglip2PromptDiagnosticScore {
+    pub logit: f32,
+    pub sigmoid: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SemanticRuntimeStatus {
@@ -589,8 +599,7 @@ pub trait SemanticClassifier: Send + Sync {
 }
 
 pub fn semantic_catalog() -> Vec<SemanticLabelDescriptor> {
-    let mut catalog = topics::TOPIC_LABELS
-        .iter()
+    let mut catalog = topics::active_topic_labels()
         .map(|label| SemanticLabelDescriptor {
             id: label.id.into(),
             display_name: label.display_name.into(),
@@ -600,6 +609,14 @@ pub fn semantic_catalog() -> Vec<SemanticLabelDescriptor> {
             taxonomy_version: TAXONOMY_VERSION.into(),
         })
         .collect::<Vec<_>>();
+    catalog.push(SemanticLabelDescriptor {
+        id: "photo_other".into(),
+        display_name: "其他（含抽象）".into(),
+        category_group: "scene".into(),
+        threshold: 0.0,
+        is_primary_category: true,
+        taxonomy_version: TAXONOMY_VERSION.into(),
+    });
     catalog.extend(CONTEXT_LABELS.iter().map(|(id, display_name, threshold)| {
         SemanticLabelDescriptor {
             id: (*id).into(),
@@ -621,6 +638,9 @@ pub fn canonical_topic_id(label_id: &str) -> Option<&'static str> {
     match label_id {
         "photo_portrait" => Some("photo_portrait"),
         "photo_landscape" => Some("photo_landscape"),
+        "photo_other" => Some("photo_other"),
+        // Retired canonical topics and aliases remain readable for historic
+        // records. New predictions are separately restricted to active IDs.
         "photo_street" => Some("photo_street"),
         "photo_architecture" => Some("photo_architecture"),
         "photo_still_life" => Some("photo_still_life"),
@@ -690,10 +710,13 @@ pub fn canonical_stored_label_id(
 
 pub fn known_display_name_for_label_id(label_id: &str) -> Option<&'static str> {
     let legacy_name = match label_id {
+        "photo_other" => Some("其他（含抽象）"),
         "unknown" => Some("未分类（历史标签）"),
         "photo_documentary" => Some("纪实（历史标签）"),
         "photo_event" => Some("运动（历史标签）"),
         "photo_document" => Some("文档（历史标签）"),
+        "photo_street" => Some("街拍（历史题材）"),
+        "photo_vehicle" => Some("交通工具（历史题材）"),
         "photo_food" => Some("美食（历史标签）"),
         "photo_commercial" => Some("商业与静物（历史标签）"),
         "scenery" => Some("风景（历史派生）"),
@@ -1748,6 +1771,27 @@ impl OpenVocabularyClipClassifier {
         &self,
         images: &[PathBuf],
     ) -> Result<OpenClipImageBatch, SemanticError> {
+        self.run_image_embeddings_with_prompt_ids(
+            images,
+            &self.prompt_input_ids,
+            self.prompt_label_indexes.len(),
+        )
+    }
+
+    fn run_image_embeddings_with_prompt_ids(
+        &self,
+        images: &[PathBuf],
+        prompt_input_ids: &[i64],
+        prompt_count: usize,
+    ) -> Result<OpenClipImageBatch, SemanticError> {
+        if prompt_count == 0 || prompt_input_ids.len() != prompt_count * self.variant.token_length()
+        {
+            return Err(SemanticError::InvalidInput(format!(
+                "diagnostic prompt IDs have {} values for {prompt_count} prompts; expected {}",
+                prompt_input_ids.len(),
+                prompt_count * self.variant.token_length()
+            )));
+        }
         let image_count = images.len();
         let pixel_values = preprocess_open_clip_images(images, self.variant)?;
         let pixel_values = Tensor::from_array((
@@ -1762,10 +1806,9 @@ impl OpenVocabularyClipClassifier {
         .map_err(inference_error)?;
         let (data, siglip_logits) = match &self.graph {
             OpenClipGraph::Joint(session) => {
-                let prompt_count = self.prompt_label_indexes.len();
                 let input_ids = Tensor::from_array((
                     [prompt_count, self.variant.token_length()],
-                    self.prompt_input_ids.clone().into_boxed_slice(),
+                    prompt_input_ids.to_vec().into_boxed_slice(),
                 ))
                 .map_err(inference_error)?;
                 let mut session = session.lock();
@@ -1779,7 +1822,6 @@ impl OpenVocabularyClipClassifier {
                     .try_extract_tensor::<f32>()
                     .map_err(inference_error)
                     .map(|(_, data)| data.to_vec())?;
-                let prompt_count = self.prompt_label_indexes.len();
                 let (logit_shape, logits) = outputs["logits_per_image"]
                     .try_extract_tensor::<f32>()
                     .map_err(inference_error)?;
@@ -1813,6 +1855,74 @@ impl OpenVocabularyClipClassifier {
             embeddings: data,
             siglip_logits,
         })
+    }
+
+    /// Score exact prompt text with the bundled SigLIP 2 Base joint graph.
+    /// This diagnostic path is CPU-only and does not alter the production
+    /// prompt ensemble used by `classify_batch`.
+    pub fn diagnostic_siglip2_prompt_scores(
+        &self,
+        images: &[PathBuf],
+        prompt_texts: &[String],
+    ) -> Result<Vec<Vec<Siglip2PromptDiagnosticScore>>, SemanticError> {
+        if !matches!(self.variant, OpenClipVariant::Siglip2Base) {
+            return Err(SemanticError::InvalidInput(
+                "prompt-bank diagnostics require SigLIP 2 Base".into(),
+            ));
+        }
+        if self.backend != ExecutionBackend::Cpu {
+            return Err(SemanticError::BackendUnavailable(self.backend));
+        }
+        if images.is_empty() {
+            return Ok(Vec::new());
+        }
+        if prompt_texts.is_empty() || prompt_texts.iter().any(|prompt| prompt.trim().is_empty()) {
+            return Err(SemanticError::InvalidInput(
+                "prompt-bank diagnostics require non-empty exact prompt text".into(),
+            ));
+        }
+
+        let (prompt_input_ids, _) =
+            tokenize_texts_with_length(&self.tokenizer, prompt_texts, self.variant.token_length())?;
+        let image_batch = self.run_image_embeddings_with_prompt_ids(
+            images,
+            &prompt_input_ids,
+            prompt_texts.len(),
+        )?;
+        let logits = image_batch.siglip_logits.ok_or_else(|| {
+            SemanticError::Inference(
+                "SigLIP 2 Base prompt-bank diagnostic requires logits_per_image".into(),
+            )
+        })?;
+        Ok(logits
+            .chunks_exact(prompt_texts.len())
+            .map(|row| {
+                row.iter()
+                    .map(|logit| Siglip2PromptDiagnosticScore {
+                        logit: *logit,
+                        sigmoid: sigmoid(*logit),
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// Verify that exact diagnostic prompt text tokenizes to the same input
+    /// IDs as the current production SigLIP 2 Base prompt ensemble.
+    pub fn diagnostic_siglip2_prompts_match_production(
+        &self,
+        prompt_texts: &[String],
+    ) -> Result<bool, SemanticError> {
+        if !matches!(self.variant, OpenClipVariant::Siglip2Base) {
+            return Err(SemanticError::InvalidInput(
+                "production prompt comparison requires SigLIP 2 Base".into(),
+            ));
+        }
+        let (production_input_ids, _, _) =
+            tokenize_topic_prompts_for_variant(&self.tokenizer, self.variant)?;
+        let (diagnostic_input_ids, _) =
+            tokenize_texts_with_length(&self.tokenizer, prompt_texts, self.variant.token_length())?;
+        Ok(production_input_ids == diagnostic_input_ids)
     }
 }
 
@@ -2260,9 +2370,22 @@ pub(crate) fn merge_topic_and_environment_predictions(
 ) -> Vec<SemanticPrediction> {
     // The topic adapter is the only source allowed to produce a photographer
     // facing primary. Places365 contributes context only; its leaf-level
-    // evidence is retained separately in raw_similarities below.
-    let mut predictions = topic_output
-        .map(|output| output.predictions.clone())
+    // evidence is retained separately in raw_similarities below. Filter
+    // against exact active IDs here so legacy canonical aliases remain
+    // readable from storage but cannot become newly produced topics.
+    let mut predictions: Vec<SemanticPrediction> = topic_output
+        .map(|output| {
+            output
+                .predictions
+                .iter()
+                .filter(|prediction| {
+                    prediction.category_group == "scene"
+                        && prediction.is_primary
+                        && topics::label_index(&prediction.label_id).is_some()
+                })
+                .cloned()
+                .collect()
+        })
         .unwrap_or_default();
     if let Some((label_id, score)) = environment {
         predictions.push(SemanticPrediction {
@@ -2531,7 +2654,8 @@ fn preprocess_open_clip_images(
             )));
         }
         let cropped = match variant {
-            OpenClipVariant::Siglip2Base | OpenClipVariant::Siglip2So400m14_384 => {
+            OpenClipVariant::Siglip2Base => resize_siglip2_base_bilinear_compatible(&image),
+            OpenClipVariant::Siglip2So400m14_384 => {
                 image::imageops::resize(&image, image_size, image_size, FilterType::CatmullRom)
             }
             OpenClipVariant::MobileclipS0 => {
@@ -2570,6 +2694,19 @@ fn preprocess_open_clip_images(
     Ok(values)
 }
 
+/// Resize SigLIP 2 Base's bounded RGB thumbnail to the configured 224 square
+/// using the image crate's separable linear (Triangle) filter. This matches
+/// Pillow BILINEAR's kernel family within the measured preprocessing tolerance;
+/// it is not a claim of byte-for-byte Pillow equivalence.
+fn resize_siglip2_base_bilinear_compatible(image: &image::RgbImage) -> image::RgbImage {
+    image::imageops::resize(
+        image,
+        SIGLIP_IMAGE_SIZE as u32,
+        SIGLIP_IMAGE_SIZE as u32,
+        FilterType::Triangle,
+    )
+}
+
 fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
     let mut dot = 0.0_f32;
     let mut left_norm = 0.0_f32;
@@ -2597,7 +2734,7 @@ fn sigmoid(value: f32) -> f32 {
 }
 
 fn select_topic_predictions(scores: &[f32]) -> Vec<SemanticPrediction> {
-    let Some((index, similarity)) = topics::select_primary(scores) else {
+    let Some((index, similarity)) = topics::select_active_primary(scores) else {
         return Vec::new();
     };
     let label = &topics::TOPIC_LABELS[index];
@@ -2970,7 +3107,7 @@ mod tests {
     #[test]
     fn catalog_has_stable_unique_ids_and_group_metadata() {
         let catalog = semantic_catalog();
-        assert_eq!(catalog.len(), topics::TOPIC_LABELS.len() + 2 + 6);
+        assert_eq!(catalog.len(), topics::ACTIVE_TOPIC_IDS.len() + 1 + 2 + 6);
         let mut ids = catalog
             .iter()
             .map(|label| label.id.as_str())
@@ -2991,6 +3128,14 @@ mod tests {
             Some("纪实（历史标签）")
         );
         assert_eq!(
+            known_display_name_for_label_id("photo_street"),
+            Some("街拍（历史题材）")
+        );
+        assert_eq!(
+            known_display_name_for_label_id("photo_vehicle"),
+            Some("交通工具（历史题材）")
+        );
+        assert_eq!(
             known_display_name_for_label_id("person"),
             Some("人物（历史主体）")
         );
@@ -3005,6 +3150,12 @@ mod tests {
         assert_eq!(known_display_name_for_label_id("food"), Some("食物"));
         assert_eq!(canonical_topic_id("photo_food"), Some("photo_still_life"));
         assert_eq!(canonical_topic_id("photo_event"), None);
+        assert_eq!(canonical_topic_id("photo_street"), Some("photo_street"));
+        assert_eq!(canonical_topic_id("street"), Some("photo_street"));
+        assert_eq!(canonical_topic_id("photo_urban"), Some("photo_street"));
+        assert_eq!(canonical_topic_id("photo_vehicle"), Some("photo_vehicle"));
+        assert_eq!(canonical_topic_id("vehicle"), Some("photo_vehicle"));
+        assert_eq!(canonical_topic_id("photo_transport"), Some("photo_vehicle"));
         assert_eq!(canonical_subject_id("vehicle"), Some("vehicle"));
         assert_eq!(canonical_subject_id("scenery"), None);
         assert_eq!(canonical_context_id("night"), Some("night"));
@@ -3015,7 +3166,21 @@ mod tests {
                 .iter()
                 .filter(|label| label.is_primary_category)
                 .count(),
-            topics::TOPIC_LABELS.len()
+            topics::ACTIVE_TOPIC_IDS.len() + 1
+        );
+        assert_eq!(
+            catalog
+                .iter()
+                .filter(|label| label.is_primary_category)
+                .map(|label| (label.id.as_str(), label.display_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("photo_portrait", "人像"),
+                ("photo_landscape", "风光"),
+                ("photo_wildlife", "动物"),
+                ("photo_still_life", "静物特写"),
+                ("photo_other", "其他（含抽象）"),
+            ]
         );
         assert_eq!(
             catalog
@@ -3044,6 +3209,11 @@ mod tests {
         );
         assert!(!catalog.iter().any(|label| label.id == "unknown"));
         assert!(!catalog.iter().any(|label| label.id == "photo_documentary"));
+        assert!(
+            !catalog
+                .iter()
+                .any(|label| label.id == "photo_street" || label.id == "photo_vehicle")
+        );
     }
 
     #[test]
@@ -3192,6 +3362,182 @@ mod tests {
     }
 
     #[test]
+    fn siglip2_base_bilinear_resampler_preserves_identity_and_target_shape() {
+        let identity = image::RgbImage::from_fn(224, 224, |x, y| {
+            image::Rgb([
+                ((x * 13 + y * 17) % 256) as u8,
+                (((x / 4) ^ (y / 6)) % 256) as u8,
+                ((x * 3 + y * 5) % 256) as u8,
+            ])
+        });
+        assert_eq!(
+            resize_siglip2_base_bilinear_compatible(&identity),
+            identity,
+            "same-size input should remain byte-identical"
+        );
+
+        for (width, height) in [(640, 360), (360, 640), (160, 180)] {
+            let bounded = image::RgbImage::from_pixel(width, height, image::Rgb([32, 96, 224]));
+            let resized = resize_siglip2_base_bilinear_compatible(&bounded);
+            assert_eq!(resized.dimensions(), (224, 224));
+        }
+    }
+
+    #[test]
+    #[ignore = "manual-only: requires Pillow reference bytes under the run2 qa-preprocess attempt"]
+    fn manual_siglip2_base_triangle_matches_pillow_within_one_channel_value() {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+
+        assert_eq!(
+            std::env::var("PHOTO_ORGANIZER_BILINEAR_QA"),
+            Ok("RUN".into()),
+            "set PHOTO_ORGANIZER_BILINEAR_QA=RUN to compare synthetic Pillow references"
+        );
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest_dir
+            .parent()
+            .expect("Tauri manifest must have a workspace parent")
+            .canonicalize()
+            .expect("workspace must canonicalize");
+        let run_dir = workspace
+            .join("evaluation-data/preprocess-calibration-2026-10-23-run2")
+            .canonicalize()
+            .expect("the current preprocessing run must exist");
+        let test_data_root = workspace
+            .join("test-data")
+            .canonicalize()
+            .expect("test-data root must exist");
+        let fixture_dir = test_data_root
+            .join("preprocess-calibration-2026-10-23-run2/qa-preprocess/attempt-001")
+            .canonicalize()
+            .expect("test-owned Pillow fixture attempt must exist");
+        assert!(run_dir.starts_with(&workspace));
+        assert!(test_data_root.starts_with(&workspace));
+        assert!(fixture_dir.starts_with(&test_data_root));
+
+        let output_attempt_path = run_dir.join("qa-preprocess/attempt-002");
+        std::fs::create_dir(&output_attempt_path)
+            .expect("comparison output must use a fresh attempt directory");
+        let output_attempt = output_attempt_path
+            .canonicalize()
+            .expect("comparison attempt must canonicalize");
+        assert!(output_attempt.starts_with(&run_dir));
+
+        let manifest_bytes = std::fs::read(fixture_dir.join("pillow-reference-manifest.json"))
+            .expect("Pillow fixture manifest must exist");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&manifest_bytes).expect("Pillow fixture manifest must parse");
+        assert_eq!(manifest["configured_resample_enum"], 2);
+        assert_eq!(manifest["target_size"], SIGLIP_IMAGE_SIZE);
+        assert_eq!(manifest["fixtures"].as_array().map(Vec::len), Some(5));
+
+        let fixture_records = manifest["fixtures"]
+            .as_array()
+            .expect("Pillow manifest must contain fixtures");
+        let mut comparisons = Vec::with_capacity(fixture_records.len());
+        let mut all_within_tolerance = true;
+        for fixture in fixture_records {
+            let id = fixture["id"].as_str().expect("fixture id must be a string");
+            let width = fixture["width_px"]
+                .as_u64()
+                .expect("fixture width must be an integer") as u32;
+            let height = fixture["height_px"]
+                .as_u64()
+                .expect("fixture height must be an integer") as u32;
+            assert!(width > 0 && height > 0 && width <= 640 && height <= 640);
+
+            let read_fixture_file = |field: &str| {
+                let name = fixture[field]
+                    .as_str()
+                    .expect("fixture file field must be a string");
+                let relative = Path::new(name);
+                assert_eq!(relative.components().count(), 1);
+                let path = fixture_dir
+                    .join(relative)
+                    .canonicalize()
+                    .expect("fixture files must exist");
+                assert!(path.starts_with(&fixture_dir));
+                std::fs::read(path).expect("fixture file must be readable")
+            };
+
+            let source_bytes = read_fixture_file("source_file");
+            let pillow_bytes = read_fixture_file("pillow_file");
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&source_bytes)),
+                fixture["source_sha256"].as_str().unwrap()
+            );
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&pillow_bytes)),
+                fixture["pillow_sha256"].as_str().unwrap()
+            );
+            assert_eq!(source_bytes.len(), width as usize * height as usize * 3);
+            let source = image::RgbImage::from_raw(width, height, source_bytes)
+                .expect("synthetic RGB bytes must form an image");
+            let actual = resize_siglip2_base_bilinear_compatible(&source);
+            let actual_bytes = actual.as_raw();
+            assert_eq!(actual.dimensions(), (224, 224));
+            assert_eq!(actual_bytes.len(), pillow_bytes.len());
+
+            let mut max_abs_u8 = 0_u8;
+            let mut sum_abs_u8 = 0_u64;
+            for (actual, expected) in actual_bytes.iter().zip(&pillow_bytes) {
+                let delta = actual.abs_diff(*expected);
+                max_abs_u8 = max_abs_u8.max(delta);
+                sum_abs_u8 += u64::from(delta);
+            }
+            let mean_abs_u8 = sum_abs_u8 as f64 / actual_bytes.len() as f64;
+            let passed = max_abs_u8 <= 1;
+            all_within_tolerance &= passed;
+            comparisons.push(serde_json::json!({
+                "id": id,
+                "sourceDimensions": [width, height],
+                "targetDimensions": [224, 224],
+                "maxAbsoluteChannelDeltaU8": max_abs_u8,
+                "meanAbsoluteChannelDeltaU8": mean_abs_u8,
+                "maxAbsoluteNormalizedDelta": f64::from(max_abs_u8) * 2.0 / 255.0,
+                "meanAbsoluteNormalizedDelta": mean_abs_u8 * 2.0 / 255.0,
+                "maxU8Tolerance": 1,
+                "withinTolerance": passed,
+            }));
+        }
+
+        let report = serde_json::json!({
+            "scope": "synthetic RGB8 fixtures only; same bytes are inputs to Pillow and Rust resize",
+            "rustResampler": "image::imageops::FilterType::Triangle",
+            "referenceResampler": manifest["resampler"],
+            "pillowVersion": manifest["pillow_version"],
+            "configuredResampleEnum": manifest["configured_resample_enum"],
+            "maxAbsoluteChannelDeltaU8Tolerance": 1,
+            "normalizedTolerance": 2.0 / 255.0,
+            "fixtures": comparisons,
+            "allWithinTolerance": all_within_tolerance,
+            "interpretation": "Triangle is a maintainable linear-kernel approximation within measured tolerance, not a claim of byte-for-byte Pillow equivalence",
+        });
+        let report_bytes =
+            serde_json::to_vec_pretty(&report).expect("comparison report must serialize");
+        let output_path = output_attempt.join("triangle-pillow-comparison.json");
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output_path)
+            .expect("comparison report must not overwrite prior evidence");
+        output
+            .write_all(&report_bytes)
+            .expect("comparison report must write");
+        output.flush().expect("comparison report must flush");
+        println!(
+            "{}",
+            String::from_utf8(report_bytes).expect("comparison report must be UTF-8")
+        );
+        assert!(
+            all_within_tolerance,
+            "Triangle exceeded the predeclared 1-u8 tolerance"
+        );
+    }
+
+    #[test]
     fn topic_predictions_are_primary_and_places365_environment_is_context_only() {
         let topic_output = SemanticAnalysisOutput {
             predictions: vec![SemanticPrediction {
@@ -3224,6 +3570,75 @@ mod tests {
                 .map(|prediction| (prediction.category_group.as_str(), prediction.is_primary)),
             Some(("context", false))
         );
+    }
+
+    #[test]
+    fn topic_prediction_merge_rejects_retired_ids_and_aliases() {
+        let topic_output = SemanticAnalysisOutput {
+            predictions: vec![
+                SemanticPrediction {
+                    label_id: "photo_landscape".into(),
+                    display_name: "风光".into(),
+                    category_group: "scene".into(),
+                    similarity: 0.42,
+                    threshold: 0.18,
+                    is_primary: true,
+                },
+                SemanticPrediction {
+                    label_id: "photo_street".into(),
+                    display_name: "街拍".into(),
+                    category_group: "scene".into(),
+                    similarity: 0.44,
+                    threshold: 0.19,
+                    is_primary: true,
+                },
+                SemanticPrediction {
+                    label_id: "street".into(),
+                    display_name: "街拍（历史题材）".into(),
+                    category_group: "scene".into(),
+                    similarity: 0.43,
+                    threshold: 0.19,
+                    is_primary: true,
+                },
+                SemanticPrediction {
+                    label_id: "photo_vehicle".into(),
+                    display_name: "交通工具".into(),
+                    category_group: "scene".into(),
+                    similarity: 0.41,
+                    threshold: 0.22,
+                    is_primary: true,
+                },
+                SemanticPrediction {
+                    label_id: "vehicle".into(),
+                    display_name: "交通工具（历史题材）".into(),
+                    category_group: "scene".into(),
+                    similarity: 0.40,
+                    threshold: 0.22,
+                    is_primary: true,
+                },
+            ],
+            embedding: Vec::new(),
+            raw_similarities: Vec::new(),
+        };
+
+        let predictions =
+            merge_topic_and_environment_predictions(Some(&topic_output), Some(("outdoor", 0.91)));
+
+        assert_eq!(
+            predictions
+                .iter()
+                .filter(|prediction| prediction.category_group == "scene")
+                .map(|prediction| prediction.label_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["photo_landscape"]
+        );
+        assert!(predictions.iter().any(|prediction| {
+            prediction.label_id == "outdoor"
+                && prediction.category_group == "context"
+                && !prediction.is_primary
+        }));
+        assert_eq!(canonical_topic_id("street"), Some("photo_street"));
+        assert_eq!(canonical_topic_id("vehicle"), Some("photo_vehicle"));
     }
 
     #[test]
@@ -3272,5 +3687,757 @@ mod tests {
         assert_eq!(report.failure_count, 0);
         assert_eq!(report.sample_count, 3);
         assert_eq!(report.status, "completed");
+    }
+
+    #[test]
+    #[ignore = "manual-only: requires PHOTO_ORGANIZER_SEMANTIC_DIAG=RUN and bundled CPU ORT/model"]
+    fn manual_siglip2_reference_topic_diagnostic() {
+        assert_eq!(
+            std::env::var("PHOTO_ORGANIZER_SEMANTIC_DIAG"),
+            Ok("RUN".into()),
+            "set PHOTO_ORGANIZER_SEMANTIC_DIAG=RUN to execute this manual diagnostic"
+        );
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let fixture_root = manifest_dir
+            .parent()
+            .expect("Tauri manifest must have a workspace parent")
+            .join("test-data/topic-diagnostic-reference")
+            .canonicalize()
+            .expect("licensed reference fixtures must exist");
+        let cases = [
+            (
+                "reference-portrait-grid-640-v1.jpg",
+                "f1834bad9ebb45bcd6792bbc733ad8034f96e4cc938de7486f97c9e95af54c6d",
+                "portrait",
+                "photo_portrait",
+            ),
+            (
+                "reference-landscape-grid-640-v1.jpg",
+                "ab5de2cc1b277717409e50834214cd0292e6641fca90606b5a27f5e1fac0b80e",
+                "landscape",
+                "photo_landscape",
+            ),
+        ];
+        let images = cases
+            .iter()
+            .map(|(name, expected_sha256, _, _)| {
+                let path = fixture_root
+                    .join(name)
+                    .canonicalize()
+                    .expect("licensed reference thumbnail must exist");
+                assert!(path.starts_with(&fixture_root));
+                assert!(path.is_file());
+                assert!(crate::imaging::is_analysis_thumbnail_path(&path));
+                verify_sha256(&path, expected_sha256)
+                    .expect("reference thumbnail SHA256 must match its license record");
+                path
+            })
+            .collect::<Vec<_>>();
+
+        let model_dir = manifest_dir.join("resources/models/siglip2-base-patch16-224");
+        let runtime_path = manifest_dir.join("target/debug/resources/runtime/onnxruntime.dll");
+        let classifier = OpenVocabularyClipClassifier::load_with_backend(
+            TopicModelKind::Siglip2Base,
+            &model_dir,
+            &runtime_path,
+            ExecutionBackend::Cpu,
+        )
+        .expect("bundled SigLIP2 model/runtime hashes and CPU session must be valid");
+        assert_eq!(
+            classifier.metadata().analysis_version,
+            SIGLIP2_ANALYSIS_VERSION
+        );
+
+        let outputs = classifier
+            .classify_batch(&images, ExecutionBackend::Cpu)
+            .expect("production classifier must process bounded reference thumbnails");
+        assert_eq!(outputs.len(), cases.len());
+        for ((_, _, expected_category, expected_label), output) in cases.iter().zip(outputs) {
+            let raw = &output.raw_similarities;
+            assert_eq!(raw.len(), topics::TOPIC_LABELS.len());
+            assert!(raw.iter().all(|score| score.similarity.is_finite()));
+            assert_eq!(raw[0].label_id, *expected_label);
+
+            let scores = topics::TOPIC_LABELS
+                .iter()
+                .map(|label| {
+                    raw.iter()
+                        .find(|score| score.label_id == label.id)
+                        .expect("raw output must include every taxonomy label")
+                        .similarity
+                })
+                .collect::<Vec<_>>();
+            let expected_primary = topics::select_active_primary(&scores)
+                .map(|(index, _)| topics::TOPIC_LABELS[index].id);
+            let actual_primary = output
+                .predictions
+                .iter()
+                .find(|prediction| prediction.is_primary)
+                .map(|prediction| prediction.label_id.as_str());
+            assert_eq!(actual_primary, expected_primary);
+
+            let top = &raw[0];
+            let second = &raw[1];
+            let margin = top.similarity - second.similarity;
+            let rejection_reason = if actual_primary.is_some() {
+                "accepted"
+            } else if top.similarity < top.threshold && margin < topics::SCORE_MARGIN {
+                "below_threshold_and_margin"
+            } else if top.similarity < top.threshold {
+                "below_threshold"
+            } else {
+                "below_margin"
+            };
+            let ranked_scores = raw
+                .iter()
+                .map(|score| format!("{}={:.6}", score.label_id, score.similarity))
+                .collect::<Vec<_>>()
+                .join(" ");
+            println!(
+                "reference={expected_category} expected_top1={expected_label} top1={} score={:.6} threshold={:.3} margin={:.6} margin_threshold={:.3} outcome={rejection_reason} scores=[{ranked_scores}]",
+                top.label_id,
+                top.similarity,
+                top.threshold,
+                margin,
+                topics::SCORE_MARGIN,
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "manual-only: requires PHOTO_ORGANIZER_CHAIN_DIAG=RUN and bundled CPU ORT/model"]
+    fn manual_siglip2_scoring_chain_audit() {
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+
+        assert_eq!(
+            std::env::var("PHOTO_ORGANIZER_CHAIN_DIAG"),
+            Ok("RUN".into()),
+            "set PHOTO_ORGANIZER_CHAIN_DIAG=RUN to execute this manual diagnostic"
+        );
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest_dir
+            .parent()
+            .expect("Tauri manifest must have a workspace parent")
+            .canonicalize()
+            .expect("workspace must canonicalize");
+        let test_data_root = workspace
+            .join("test-data")
+            .canonicalize()
+            .expect("test-data must canonicalize");
+        let requested_fixture_root = workspace.join("test-data/scoring-chain-diagnostic-fixtures");
+        fs::create_dir_all(&requested_fixture_root)
+            .expect("test-owned fixture directory must exist");
+        let fixture_root = requested_fixture_root
+            .canonicalize()
+            .expect("test-owned fixture root must canonicalize");
+        assert!(fixture_root.starts_with(&test_data_root));
+
+        let fixture_specs = [("synthetic-a", 640_u32, 360_u32), ("synthetic-b", 480, 640)];
+        let mut fixture_paths = Vec::with_capacity(fixture_specs.len());
+        let mut fixture_records = Vec::with_capacity(fixture_specs.len());
+        let mut decoded_images = Vec::with_capacity(fixture_specs.len());
+        for (case_index, (name, width, height)) in fixture_specs.iter().enumerate() {
+            let path = fixture_root.join(format!("{name}-grid-640-v1.jpg"));
+            if !path.exists() {
+                let synthetic = image::RgbImage::from_fn(*width, *height, |x, y| {
+                    let (red, green, blue) = if case_index == 0 {
+                        (
+                            (x.wrapping_mul(7).wrapping_add(y.wrapping_mul(3)) % 256) as u8,
+                            (x / 3 + y / 7) as u8,
+                            (((x / 11) ^ (y / 5)) % 256) as u8,
+                        )
+                    } else {
+                        let band = if (x / 37 + y / 29) % 2 == 0 { 232 } else { 24 };
+                        (
+                            band,
+                            ((x.wrapping_mul(5) + y.wrapping_mul(13)) % 256) as u8,
+                            ((x / 19 + y / 17) % 256) as u8,
+                        )
+                    };
+                    image::Rgb([red, green, blue])
+                });
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .expect("synthetic fixture must be created without overwrite");
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 92)
+                    .encode_image(&synthetic)
+                    .expect("synthetic bounded thumbnail must encode");
+                file.flush().expect("synthetic fixture must flush");
+            }
+            let path = path
+                .canonicalize()
+                .expect("synthetic fixture path must canonicalize");
+            assert!(path.starts_with(&fixture_root));
+            assert!(crate::imaging::is_analysis_thumbnail_path(&path));
+            let decoded = crate::imaging::load_analysis_thumbnail(&path)
+                .expect("only bounded synthetic thumbnails enter preprocessing");
+            assert!(decoded.width() <= 640 && decoded.height() <= 640);
+            let bytes = fs::read(&path).expect("synthetic fixture bytes must be readable");
+            let sha256 = format!("{:x}", Sha256::digest(&bytes));
+            let rgb_sha256 = format!("{:x}", Sha256::digest(decoded.as_raw()));
+            fixture_records.push(serde_json::json!({
+                "id": name,
+                "width": decoded.width(),
+                "height": decoded.height(),
+                "byteSize": bytes.len(),
+                "sha256": sha256,
+                "rustDecodedRgbSha256": rgb_sha256,
+            }));
+            decoded_images.push(decoded);
+            fixture_paths.push(path);
+        }
+
+        let run_dir = workspace
+            .join("evaluation-data/scoring-chain-2026-10-23-run1")
+            .canonicalize()
+            .expect("the plan-owned run directory must already exist");
+        assert!(run_dir.starts_with(&workspace));
+        let attempt_dir = run_dir.join("attempt-002");
+        fs::create_dir(&attempt_dir).expect("each diagnostic attempt must use a new directory");
+        let attempt_dir = attempt_dir
+            .canonicalize()
+            .expect("diagnostic attempt directory must canonicalize");
+        assert!(attempt_dir.starts_with(&run_dir));
+        let tensor_path = attempt_dir.join("production-pixels-nchw-f32le.bin");
+        let model_dir = manifest_dir.join("resources/models/siglip2-base-patch16-224");
+        let runtime_path = manifest_dir.join("target/debug/resources/runtime/onnxruntime.dll");
+        let classifier = OpenVocabularyClipClassifier::load_with_backend(
+            TopicModelKind::Siglip2Base,
+            &model_dir,
+            &runtime_path,
+            ExecutionBackend::Cpu,
+        )
+        .expect("bundled SigLIP2 model/runtime hashes and CPU session must be valid");
+
+        let (token_ids, attention_mask, prompt_label_indexes) =
+            tokenize_topic_prompts_for_variant(&classifier.tokenizer, classifier.variant)
+                .expect("production topic prompts must tokenize");
+        assert_eq!(token_ids, classifier.prompt_input_ids);
+        assert_eq!(prompt_label_indexes, classifier.prompt_label_indexes);
+        assert!(attention_mask.iter().all(|mask| *mask == 0 || *mask == 1));
+        assert!(token_ids.iter().all(|id| *id >= 0));
+        let pad_id = i64::from(classifier.variant.pad_token_id());
+        let pad_count = token_ids.iter().filter(|id| **id == pad_id).count();
+        let active_token_count = attention_mask.iter().sum::<i64>() as usize;
+        let mut token_hasher = Sha256::new();
+        for id in &token_ids {
+            token_hasher.update(id.to_le_bytes());
+        }
+        for mask in &attention_mask {
+            token_hasher.update(mask.to_le_bytes());
+        }
+        let token_sha256 = format!("{:x}", token_hasher.finalize());
+
+        let production_pixels = preprocess_open_clip_images(&fixture_paths, classifier.variant)
+            .expect("production preprocessing must accept owned synthetic thumbnails");
+        assert_eq!(
+            production_pixels.len(),
+            fixture_paths.len() * 3 * SIGLIP_IMAGE_SIZE * SIGLIP_IMAGE_SIZE
+        );
+        let decoded_rgb_path = attempt_dir.join("rust-decoded-rgb-u8.bin");
+        let mut decoded_rgb_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&decoded_rgb_path)
+            .expect("decoded RGB evidence must not overwrite existing data");
+        let mut decoded_rgb_hasher = Sha256::new();
+        for decoded in &decoded_images {
+            decoded_rgb_file
+                .write_all(decoded.as_raw())
+                .expect("decoded RGB evidence must write");
+            decoded_rgb_hasher.update(decoded.as_raw());
+        }
+        decoded_rgb_file
+            .flush()
+            .expect("decoded RGB evidence must flush");
+        let decoded_rgb_sha256 = format!("{:x}", decoded_rgb_hasher.finalize());
+        let mut pixel_hasher = Sha256::new();
+        let mut pixel_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tensor_path)
+            .expect("diagnostic tensor output must not overwrite existing evidence");
+        let mut pixel_min = f32::INFINITY;
+        let mut pixel_max = f32::NEG_INFINITY;
+        let mut pixel_sum = 0.0_f64;
+        for value in &production_pixels {
+            assert!(value.is_finite());
+            pixel_min = pixel_min.min(*value);
+            pixel_max = pixel_max.max(*value);
+            pixel_sum += f64::from(*value);
+            let bytes = value.to_le_bytes();
+            pixel_hasher.update(bytes);
+            pixel_file
+                .write_all(&bytes)
+                .expect("diagnostic NCHW tensor must be writable");
+        }
+        pixel_file.flush().expect("diagnostic tensor must flush");
+        let pixel_sha256 = format!("{:x}", pixel_hasher.finalize());
+
+        let image_batch = classifier
+            .run_image_embeddings(&fixture_paths)
+            .expect("production Joint ONNX graph must process bounded synthetic inputs");
+        let logits = image_batch
+            .siglip_logits
+            .as_ref()
+            .expect("SigLIP Joint graph must return logits_per_image");
+        let prompt_count = classifier.prompt_label_indexes.len();
+        assert_eq!(prompt_count, 21);
+        let embedding_dimensions = classifier.embedding_dimensions;
+        assert_eq!(logits.len(), fixture_paths.len() * prompt_count);
+        assert_eq!(
+            image_batch.embeddings.len(),
+            fixture_paths.len() * embedding_dimensions
+        );
+        assert_eq!(
+            classifier.prompt_text_embeddings.len(),
+            prompt_count * embedding_dimensions
+        );
+
+        let (graph_inputs, graph_outputs) = match &classifier.graph {
+            OpenClipGraph::Joint(session) => {
+                let session = session.lock();
+                (
+                    session
+                        .inputs()
+                        .iter()
+                        .map(|input| input.name().to_string())
+                        .collect::<Vec<_>>(),
+                    session
+                        .outputs()
+                        .iter()
+                        .map(|output| output.name().to_string())
+                        .collect::<Vec<_>>(),
+                )
+            }
+            OpenClipGraph::Split { .. } => {
+                panic!("SigLIP2 Base audit must use its Joint ONNX graph")
+            }
+        };
+        assert!(graph_inputs.iter().any(|name| name == "input_ids"));
+        assert!(graph_inputs.iter().any(|name| name == "pixel_values"));
+        assert!(graph_outputs.iter().any(|name| name == "image_embeds"));
+        assert!(graph_outputs.iter().any(|name| name == "text_embeds"));
+        assert!(graph_outputs.iter().any(|name| name == "logits_per_image"));
+
+        let mut affine_points = Vec::with_capacity(logits.len());
+        let mut image_norms = Vec::with_capacity(fixture_paths.len());
+        for image_index in 0..fixture_paths.len() {
+            let start = image_index * embedding_dimensions;
+            image_norms.push(cosine_norm(
+                &image_batch.embeddings[start..start + embedding_dimensions],
+            ));
+            for prompt_index in 0..prompt_count {
+                let text_start = prompt_index * embedding_dimensions;
+                let cosine = cosine_similarity(
+                    &image_batch.embeddings[start..start + embedding_dimensions],
+                    &classifier.prompt_text_embeddings
+                        [text_start..text_start + embedding_dimensions],
+                );
+                affine_points.push((
+                    f64::from(cosine),
+                    f64::from(logits[image_index * prompt_count + prompt_index]),
+                ));
+            }
+        }
+        let text_norms = classifier
+            .prompt_text_embeddings
+            .chunks_exact(embedding_dimensions)
+            .map(cosine_norm)
+            .collect::<Vec<_>>();
+        assert!(
+            image_norms
+                .iter()
+                .all(|norm| norm.is_finite() && *norm > 0.0)
+        );
+        assert!(
+            text_norms
+                .iter()
+                .all(|norm| norm.is_finite() && *norm > 0.0)
+        );
+        assert!(image_norms.iter().all(|norm| (norm - 1.0).abs() < 0.05));
+        assert!(text_norms.iter().all(|norm| (norm - 1.0).abs() < 0.05));
+
+        let x_mean = affine_points.iter().map(|(x, _)| x).sum::<f64>() / affine_points.len() as f64;
+        let y_mean = affine_points.iter().map(|(_, y)| y).sum::<f64>() / affine_points.len() as f64;
+        let covariance = affine_points
+            .iter()
+            .map(|(x, y)| (x - x_mean) * (y - y_mean))
+            .sum::<f64>();
+        let variance = affine_points
+            .iter()
+            .map(|(x, _)| (x - x_mean).powi(2))
+            .sum::<f64>();
+        assert!(
+            variance > f64::EPSILON,
+            "synthetic probe must span distinct cosine values"
+        );
+        let fitted_scale = covariance / variance;
+        let fitted_bias = y_mean - fitted_scale * x_mean;
+        let affine_residuals = affine_points
+            .iter()
+            .map(|(x, y)| (y - (fitted_scale * x + fitted_bias)).abs())
+            .collect::<Vec<_>>();
+        let affine_mae = affine_residuals.iter().sum::<f64>() / affine_residuals.len() as f64;
+        let affine_max_abs = affine_residuals.iter().copied().fold(0.0_f64, f64::max);
+        let affine_point_records = affine_points
+            .iter()
+            .map(|(cosine, logit)| serde_json::json!({ "cosine": cosine, "logit": logit }))
+            .collect::<Vec<_>>();
+        let affine_tolerance = 0.01_f64;
+        assert!(
+            affine_max_abs <= affine_tolerance,
+            "ONNX logits must be affine in normalized embedding cosine within {affine_tolerance}"
+        );
+
+        let production_outputs = classifier
+            .classify_batch(&fixture_paths, ExecutionBackend::Cpu)
+            .expect("public production scoring path must process the same synthetic thumbnails");
+        assert_eq!(production_outputs.len(), fixture_paths.len());
+        let mut max_sigmoid_aggregation_delta = 0.0_f64;
+        let mut sample_records = Vec::with_capacity(fixture_paths.len());
+        for (image_index, output) in production_outputs.iter().enumerate() {
+            let prompt_logits =
+                &logits[image_index * prompt_count..(image_index + 1) * prompt_count];
+            let prompt_sigmoid = prompt_logits
+                .iter()
+                .map(|value| sigmoid(*value))
+                .collect::<Vec<_>>();
+            let scores =
+                topics::aggregate_prompt_scores(&prompt_sigmoid, &classifier.prompt_label_indexes);
+            assert_eq!(scores.len(), topics::TOPIC_LABELS.len());
+            for (label_index, label) in topics::TOPIC_LABELS.iter().enumerate() {
+                let actual = output
+                    .raw_similarities
+                    .iter()
+                    .find(|entry| entry.label_id == label.id)
+                    .expect("production output must expose every active topic score")
+                    .similarity;
+                let delta = (f64::from(actual) - f64::from(scores[label_index])).abs();
+                max_sigmoid_aggregation_delta = max_sigmoid_aggregation_delta.max(delta);
+                assert!(
+                    delta <= 1e-6,
+                    "manual sigmoid/aggregation must match production output"
+                );
+            }
+            let expected_primary = topics::select_active_primary(&scores)
+                .map(|(index, _)| topics::TOPIC_LABELS[index].id);
+            let actual_primary = output
+                .predictions
+                .iter()
+                .find(|prediction| prediction.is_primary)
+                .map(|prediction| prediction.label_id.as_str());
+            assert_eq!(actual_primary, expected_primary);
+            let mut ranked = scores
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| {
+                    topics::TOPIC_LABELS
+                        .get(*index)
+                        .is_some_and(|label| topics::is_active_topic_id(label.id))
+                })
+                .collect::<Vec<_>>();
+            ranked.sort_by(|left, right| right.1.total_cmp(left.1).then(left.0.cmp(&right.0)));
+            let (top_index, top_score) = ranked[0];
+            let second_score = ranked.get(1).map(|(_, score)| **score).unwrap_or(0.0);
+            let threshold = topics::TOPIC_LABELS[top_index].threshold;
+            let margin = *top_score - second_score;
+            let rejection_reason = if expected_primary.is_some() {
+                "accepted"
+            } else if *top_score < threshold && margin < topics::SCORE_MARGIN {
+                "below_threshold_and_margin"
+            } else if *top_score < threshold {
+                "below_threshold"
+            } else {
+                "below_margin"
+            };
+            let topic_records = topics::TOPIC_LABELS
+                .iter()
+                .enumerate()
+                .map(|(label_index, label)| {
+                    let values = prompt_sigmoid
+                        .iter()
+                        .zip(&classifier.prompt_label_indexes)
+                        .filter_map(|(value, prompt_label)| {
+                            (*prompt_label == label_index).then_some(*value)
+                        })
+                        .collect::<Vec<_>>();
+                    serde_json::json!({
+                        "labelId": label.id,
+                        "promptSigmoid": values,
+                        "aggregatedScore": scores[label_index],
+                        "threshold": label.threshold,
+                    })
+                })
+                .collect::<Vec<_>>();
+            sample_records.push(serde_json::json!({
+                "id": if image_index == 0 { "synthetic-a" } else { "synthetic-b" },
+                "logitsPerPrompt": prompt_logits,
+                "sigmoidOncePerPrompt": prompt_sigmoid,
+                "topics": topic_records,
+                "topLabelId": topics::TOPIC_LABELS[top_index].id,
+                "topScore": top_score,
+                "secondScore": second_score,
+                "margin": margin,
+                "marginThreshold": topics::SCORE_MARGIN,
+                "primaryAccepted": expected_primary.is_some(),
+                "primaryLabelId": expected_primary,
+                "rejectionReason": rejection_reason,
+            }));
+        }
+        assert!(max_sigmoid_aggregation_delta <= 1e-6);
+
+        let report = serde_json::json!({
+            "scope": "synthetic-only local ONNX graph self-consistency; not an independent FP32 reference",
+            "model": {
+                "name": SIGLIP2_MODEL_NAME,
+                "version": SIGLIP2_MODEL_VERSION,
+                "analysisVersion": SIGLIP2_ANALYSIS_VERSION,
+                "weightSha256": SIGLIP2_MODEL_SHA256,
+                "tokenizerSha256": SIGLIP2_TOKENIZER_SHA256,
+            },
+            "fixtures": fixture_records,
+            "input": {
+                "shapeNchw": [fixture_paths.len(), 3, SIGLIP_IMAGE_SIZE, SIGLIP_IMAGE_SIZE],
+                "normalization": "RGB; per channel ((u8 / 255) - 0.5) / 0.5",
+                "rustDecodedRgbFile": "rust-decoded-rgb-u8.bin",
+                "rustDecodedRgbLayout": "concatenated row-major RGB8, one fixture at a time in fixtures order",
+                "rustDecodedRgbSha256": decoded_rgb_sha256,
+                "valueMin": pixel_min,
+                "valueMax": pixel_max,
+                "valueMean": pixel_sum / production_pixels.len() as f64,
+                "tensorSha256F32Le": pixel_sha256,
+                "tensorBytesFile": "production-pixels-nchw-f32le.bin",
+            },
+            "tokenization": {
+                "promptCount": prompt_count,
+                "promptLabelIds": classifier
+                    .prompt_label_indexes
+                    .iter()
+                    .map(|index| topics::TOPIC_LABELS[*index].id)
+                    .collect::<Vec<_>>(),
+                "tokenLength": classifier.variant.token_length(),
+                "padToken": classifier.variant.pad_token(),
+                "padTokenId": pad_id,
+                "padCount": pad_count,
+                "activeTokenCount": active_token_count,
+                "idsAndMaskSha256LittleEndian": token_sha256,
+                "attentionMaskReturnedByTokenizerButNotAnExplicitJointGraphInput": true,
+            },
+            "jointGraph": {
+                "inputs": graph_inputs,
+                "outputs": graph_outputs,
+                "logitsShape": [fixture_paths.len(), prompt_count],
+                "imageEmbeddingDimension": embedding_dimensions,
+                "imageEmbeddingNorms": image_norms,
+                "textEmbeddingNormMin": text_norms.iter().copied().fold(f64::INFINITY, f64::min),
+                "textEmbeddingNormMax": text_norms.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+                "logitsAffineFit": {
+                    "equation": "logit = fittedScale * cosine(image_embed,text_embed) + fittedBias",
+                    "pointCount": affine_points.len(),
+                    "fittedScale": fitted_scale,
+                    "fittedBias": fitted_bias,
+                    "points": affine_point_records,
+                    "meanAbsoluteResidual": affine_mae,
+                    "maxAbsoluteResidual": affine_max_abs,
+                    "maxAbsoluteResidualTolerance": affine_tolerance,
+                    "tolerancePassed": affine_max_abs <= affine_tolerance,
+                    "interpretation": "checks that this ONNX graph applies one shared scale/bias to its own normalized embeddings; does not identify trained parameter tensors or establish FP32 equivalence",
+                },
+            },
+            "productionPostprocessing": {
+                "sigmoidCalls": 1,
+                "promptAggregation": "arithmetic mean of each active topic's three prompt sigmoid scores",
+                "maximumManualToProductionScoreDelta": max_sigmoid_aggregation_delta,
+                "primaryRule": "best active-topic score >= that topic threshold and top1-top2 >= SCORE_MARGIN",
+                "samples": sample_records,
+            },
+            "referenceLimitations": {
+                "pythonPackagesAvailable": ["Pillow", "NumPy", "Torch"],
+                "pythonPackagesUnavailable": ["onnxruntime", "onnx", "transformers", "tokenizers"],
+                "officialReferenceNumericalComparison": "not run; Python HF/ORT stack and original FP32 weights are unavailable locally",
+            },
+        });
+        let report_path = attempt_dir.join("local-onnx-chain.json");
+        let report_bytes =
+            serde_json::to_vec_pretty(&report).expect("diagnostic JSON must serialize");
+        let mut report_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&report_path)
+            .expect("diagnostic report must not overwrite existing evidence");
+        report_file
+            .write_all(&report_bytes)
+            .expect("diagnostic JSON must write");
+        report_file.flush().expect("diagnostic JSON must flush");
+        println!(
+            "{}",
+            String::from_utf8(report_bytes).expect("diagnostic JSON is UTF-8")
+        );
+    }
+
+    #[test]
+    #[ignore = "manual-only: requires PHOTO_ORGANIZER_CHAIN_DIAG=RUN and prior synthetic Pillow tensor"]
+    fn manual_siglip2_pillow_preprocess_logit_sensitivity() {
+        use std::fs::OpenOptions;
+        use std::io::Write;
+
+        assert_eq!(
+            std::env::var("PHOTO_ORGANIZER_CHAIN_DIAG"),
+            Ok("RUN".into()),
+            "set PHOTO_ORGANIZER_CHAIN_DIAG=RUN to execute this manual diagnostic"
+        );
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest_dir
+            .parent()
+            .expect("Tauri manifest must have a workspace parent")
+            .canonicalize()
+            .expect("workspace must canonicalize");
+        let run_dir = workspace
+            .join("evaluation-data/scoring-chain-2026-10-23-run1")
+            .canonicalize()
+            .expect("the plan-owned run directory must already exist");
+        let attempt_dir = run_dir
+            .join("attempt-002")
+            .canonicalize()
+            .expect("the first successful synthetic attempt must exist");
+        assert!(attempt_dir.starts_with(&run_dir));
+
+        let report_bytes = std::fs::read(attempt_dir.join("local-onnx-chain.json"))
+            .expect("first attempt must retain its Rust-produced synthetic report");
+        let report: serde_json::Value =
+            serde_json::from_slice(&report_bytes).expect("Rust diagnostic JSON must parse");
+        let tensor_metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(attempt_dir.join("pillow-reference-preprocess.json"))
+                .expect("Pillow reference tensor metadata must exist"),
+        )
+        .expect("Pillow tensor metadata must parse");
+        assert_eq!(tensor_metadata["configuredResampleEnum"], 2);
+        assert_eq!(
+            tensor_metadata["shapeNchw"],
+            serde_json::json!([2, 3, 224, 224])
+        );
+        assert!(tensor_metadata["maxFixtureDimension"].as_u64().unwrap() <= 640);
+
+        let tensor_bytes =
+            std::fs::read(attempt_dir.join("pillow-reference-pixels-nchw-f32le.bin"))
+                .expect("Pillow reference tensor must exist");
+        let expected_value_count = 2 * 3 * SIGLIP_IMAGE_SIZE * SIGLIP_IMAGE_SIZE;
+        assert_eq!(
+            tensor_bytes.len(),
+            expected_value_count * std::mem::size_of::<f32>()
+        );
+        let pixel_values = tensor_bytes
+            .chunks_exact(4)
+            .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+            .collect::<Vec<_>>();
+        assert!(pixel_values.iter().all(|value| value.is_finite()));
+
+        let model_dir = manifest_dir.join("resources/models/siglip2-base-patch16-224");
+        let runtime_path = manifest_dir.join("target/debug/resources/runtime/onnxruntime.dll");
+        let classifier = OpenVocabularyClipClassifier::load_with_backend(
+            TopicModelKind::Siglip2Base,
+            &model_dir,
+            &runtime_path,
+            ExecutionBackend::Cpu,
+        )
+        .expect("bundled SigLIP2 model/runtime hashes and CPU session must be valid");
+        let prompt_count = classifier.prompt_label_indexes.len();
+        let input_ids = Tensor::from_array((
+            [prompt_count, classifier.variant.token_length()],
+            classifier.prompt_input_ids.clone().into_boxed_slice(),
+        ))
+        .expect("prompt IDs must form an ONNX tensor");
+        let pixel_tensor = Tensor::from_array((
+            [2_usize, 3, SIGLIP_IMAGE_SIZE, SIGLIP_IMAGE_SIZE],
+            pixel_values.into_boxed_slice(),
+        ))
+        .expect("Pillow NCHW reference must form an ONNX tensor");
+        let alternate_logits = match &classifier.graph {
+            OpenClipGraph::Joint(session) => {
+                let mut session = session.lock();
+                let outputs = session
+                    .run(ort::inputs! {
+                        "input_ids" => input_ids,
+                        "pixel_values" => pixel_tensor,
+                    })
+                    .expect("Joint ONNX graph must accept Pillow synthetic tensor");
+                let (shape, logits) = outputs["logits_per_image"]
+                    .try_extract_tensor::<f32>()
+                    .expect("Joint graph logits must be f32");
+                assert_eq!(shape.as_ref(), [2_i64, prompt_count as i64]);
+                logits.to_vec()
+            }
+            OpenClipGraph::Split { .. } => {
+                panic!("SigLIP2 Base audit must use its Joint ONNX graph")
+            }
+        };
+
+        let sample_records = report["productionPostprocessing"]["samples"]
+            .as_array()
+            .expect("first attempt must include production Catmull-Rom logits");
+        assert_eq!(sample_records.len(), 2);
+        let mut sample_deltas = Vec::with_capacity(sample_records.len());
+        for (image_index, sample) in sample_records.iter().enumerate() {
+            let production_logits: Vec<f32> =
+                serde_json::from_value(sample["logitsPerPrompt"].clone())
+                    .expect("production logits must deserialize");
+            assert_eq!(production_logits.len(), prompt_count);
+            let start = image_index * prompt_count;
+            let other = &alternate_logits[start..start + prompt_count];
+            let deltas = production_logits
+                .iter()
+                .zip(other)
+                .map(|(left, right)| f64::from((*left - *right).abs()))
+                .collect::<Vec<_>>();
+            sample_deltas.push(serde_json::json!({
+                "id": sample["id"],
+                "meanAbsoluteLogitDelta": deltas.iter().sum::<f64>() / deltas.len() as f64,
+                "maxAbsoluteLogitDelta": deltas.iter().copied().fold(0.0_f64, f64::max),
+                "productionCatmullRomLogits": production_logits,
+                "pillowBilinearLogits": other,
+            }));
+        }
+        let report = serde_json::json!({
+            "scope": "same local INT8 Joint ONNX graph; two synthetic bounded thumbnails only",
+            "productionInput": "Rust image:: CatmullRom resize",
+            "alternateInput": "Pillow BILINEAR resampling over the exact Rust-decoded RGB8 bytes",
+            "preprocessTensorSha256": tensor_metadata["tensorSha256"],
+            "maxFixtureDimension": tensor_metadata["maxFixtureDimension"],
+            "samples": sample_deltas,
+            "interpretation": "measures local graph sensitivity to the configured-vs-production resize difference; it is not an independent FP32/HuggingFace reference",
+        });
+        let report_bytes =
+            serde_json::to_vec_pretty(&report).expect("Pillow sensitivity report must serialize");
+        let output_path = attempt_dir.join("pillow-logit-sensitivity.json");
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(output_path)
+            .expect("Pillow sensitivity report must not overwrite prior evidence");
+        output
+            .write_all(&report_bytes)
+            .expect("Pillow sensitivity report must write");
+        output
+            .flush()
+            .expect("Pillow sensitivity report must flush");
+        println!(
+            "{}",
+            String::from_utf8(report_bytes).expect("report is UTF-8")
+        );
+    }
+
+    fn cosine_norm(values: &[f32]) -> f64 {
+        values
+            .iter()
+            .map(|value| f64::from(*value).powi(2))
+            .sum::<f64>()
+            .sqrt()
     }
 }

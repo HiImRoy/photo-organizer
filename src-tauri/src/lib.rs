@@ -165,6 +165,7 @@ pub fn run() {
             ipc::list_duplicate_groups,
             ipc::search_local_images,
             ipc::find_similar_assets,
+            ipc::search_similar_assets,
             ipc::build_similarity_clusters,
             ipc::get_face_feature_status,
             ipc::clear_face_data,

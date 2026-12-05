@@ -141,6 +141,7 @@ import {
 } from "./types";
 
 const PAGE_SIZE = 120;
+const FULL_SELECTION_PAGE_SIZE = 500;
 const LOAD_MORE_AHEAD_PX = 720;
 const TEXT_SEARCH_DEBOUNCE_MS = 250;
 const IMPORT_REFRESH_INTERVAL_MS = 750;
@@ -396,6 +397,7 @@ export default function App() {
   const [browseNodes, setBrowseNodes] = useState<BrowseNode[]>([]);
   const [favoriteAssetIds, setFavoriteAssetIds] = useState<Set<number>>(new Set());
   const [selectedAssetIds, setSelectedAssetIds] = useState<number[]>([]);
+  const [selectingAllMatches, setSelectingAllMatches] = useState(false);
   const [pendingImportPath, setPendingImportPath] = useState<string | null>(null);
   const [includeImportSubfolders, setIncludeImportSubfolders] = useState(false);
   const [includeImportSubfolderImages, setIncludeImportSubfolderImages] = useState(true);
@@ -424,14 +426,6 @@ export default function App() {
   const subjectStatusRef = useRef<SubjectRuntimeStatus | null>(null);
   const subjectStatusRevisionRef = useRef(0);
   const analysisActionBusyRef = useRef(false);
-  const ensureAnalysisModelsRef = useRef<
-    | (() => Promise<{
-        nextSemanticStatus: SemanticRuntimeStatus | null;
-        requestedBackend: string;
-      }>)
-    | null
-  >(null);
-  const lastAutoPrepareKeyRef = useRef<string | null>(null);
   const appSettingsRef = useRef(appSettings);
   const gpuCapabilitiesRef = useRef(gpuCapabilities);
   appSettingsRef.current = appSettings;
@@ -458,6 +452,9 @@ export default function App() {
   const assetQueryRef = useRef(assetQuery);
   const activeAssetIdRef = useRef(activeAssetId);
   const selectionQueryKeyRef = useRef(selectionQueryKey);
+  const refreshKeyRef = useRef(refreshKey);
+  const fullSelectionRequestGenerationRef = useRef(0);
+  const fullSelectionInFlightRef = useRef(false);
   const assetLoadGenerationRef = useRef(0);
   const nextAssetPageRef = useRef(1);
   const hasMoreAssetsRef = useRef(false);
@@ -573,6 +570,19 @@ export default function App() {
   assetQueryRef.current = assetQuery;
   activeAssetIdRef.current = activeAssetId;
   selectionQueryKeyRef.current = selectionQueryKey;
+  refreshKeyRef.current = refreshKey;
+
+  const cancelFullSelectionRequest = useCallback(() => {
+    fullSelectionRequestGenerationRef.current += 1;
+    fullSelectionInFlightRef.current = false;
+    setSelectingAllMatches(false);
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    cancelFullSelectionRequest();
+    setSelectedAssetIds([]);
+    setSelectionAnchorId(null);
+  }, [cancelFullSelectionRequest]);
 
   const setCurrentLibraryId = useCallback((next: ValueUpdater<number | null>) => {
     setAssetQuery((current) => {
@@ -967,44 +977,6 @@ export default function App() {
   const semanticRunning =
     semanticProgress !== null &&
     ["queued", "running", "paused", "cancelling", "interrupted"].includes(semanticProgress.status);
-  const preferredBackendForSettings = preferredAnalysisBackend(
-    gpuCapabilities,
-    appSettings.gpuAccelerationEnabled,
-  );
-  const previousPreferredBackendRef = useRef(preferredBackendForSettings);
-  useEffect(() => {
-    const backendChanged = previousPreferredBackendRef.current !== preferredBackendForSettings;
-    previousPreferredBackendRef.current = preferredBackendForSettings;
-    const loadedBackendMismatch =
-      semanticStatus?.status === "ready" &&
-      semanticStatus.selectedBackend !== preferredBackendForSettings;
-    if (!backendChanged && !loadedBackendMismatch) return;
-    if (semanticRunning || analysisActionBusy) return;
-    const autoPrepareKey = `${preferredBackendForSettings}:${semanticStatus?.status ?? "unknown"}:${semanticStatus?.selectedBackend ?? "none"}`;
-    if (!backendChanged && lastAutoPrepareKeyRef.current === autoPrepareKey) return;
-    lastAutoPrepareKeyRef.current = autoPrepareKey;
-
-    analysisActionBusyRef.current = true;
-    void Promise.resolve().then(async () => {
-      setAnalysisActionBusy(true);
-      try {
-        await ensureAnalysisModelsRef.current?.();
-      } catch (reason) {
-        setSemanticPreparationError(messageFrom(reason));
-      } finally {
-        analysisActionBusyRef.current = false;
-        setAnalysisActionBusy(false);
-      }
-    });
-  }, [
-    analysisActionBusy,
-    appSettings.gpuAccelerationEnabled,
-    gpuCapabilities,
-    preferredBackendForSettings,
-    semanticRunning,
-    semanticStatus?.selectedBackend,
-    semanticStatus?.status,
-  ]);
   const semanticModelNotice = modelRuntimeNotice(
     "题材模型",
     semanticStatus,
@@ -1149,6 +1121,9 @@ export default function App() {
   useEffect(() => {
     if (previousSelectionQueryKeyRef.current === selectionQueryKey) return;
     previousSelectionQueryKeyRef.current = selectionQueryKey;
+    fullSelectionRequestGenerationRef.current += 1;
+    fullSelectionInFlightRef.current = false;
+    setSelectingAllMatches(false);
     setSelectedAssetIds([]);
     setSelectionAnchorId(null);
   }, [selectionQueryKey]);
@@ -1514,8 +1489,6 @@ export default function App() {
     }
   }
 
-  ensureAnalysisModelsRef.current = ensureAnalysisModels;
-
   async function prepareOrAnalyze() {
     if (analysisActionBusyRef.current) return;
     analysisActionBusyRef.current = true;
@@ -1842,6 +1815,7 @@ export default function App() {
   }
 
   function selectLibrary(id: number) {
+    cancelFullSelectionRequest();
     allSourceActiveRef.current = false;
     setAllSourceActive(false);
     setAssetQuery((current) =>
@@ -1860,6 +1834,7 @@ export default function App() {
   }
 
   function selectFavoriteSource() {
+    cancelFullSelectionRequest();
     allSourceActiveRef.current = false;
     setAllSourceActive(false);
     setWorkflowTool(null);
@@ -1872,6 +1847,7 @@ export default function App() {
   }
 
   function selectCollectionSource(collectionId: number) {
+    cancelFullSelectionRequest();
     allSourceActiveRef.current = false;
     setAllSourceActive(false);
     setWorkflowTool(null);
@@ -1886,6 +1862,7 @@ export default function App() {
   }
 
   function selectAllSource() {
+    cancelFullSelectionRequest();
     allSourceActiveRef.current = true;
     setAllSourceActive(true);
     setWorkflowTool(null);
@@ -1938,6 +1915,7 @@ export default function App() {
           submission.targetCollectionId,
           submission.assetIds,
         );
+        cancelFullSelectionRequest();
         setSelectedAssetIds([]);
         setSelectionAnchorId(null);
         requestDataRefresh(true);
@@ -1979,6 +1957,7 @@ export default function App() {
     setCollectionOperationBusy(true);
     try {
       await removeAssetsFromCollection(activeCollection.id, selectedAssetIds);
+      cancelFullSelectionRequest();
       setSelectedAssetIds([]);
       setSelectionAnchorId(null);
       await refreshCollectionNavigation();
@@ -2028,6 +2007,7 @@ export default function App() {
   function selectAsset(asset: AssetListItem, modifiers: SelectionModifiers = {}) {
     focusAsset(asset);
     if (modifiers.shiftKey) {
+      cancelFullSelectionRequest();
       const range = selectionRange(asset.id);
       if (range) {
         setSelectedAssetIds(range);
@@ -2038,6 +2018,7 @@ export default function App() {
       return;
     }
     if (modifiers.ctrlKey || modifiers.metaKey) {
+      cancelFullSelectionRequest();
       setSelectionAnchorId(asset.id);
       setSelectedAssetIds((current) =>
         current.includes(asset.id)
@@ -2118,6 +2099,7 @@ export default function App() {
   }
 
   function toggleAssetSelectionById(assetId: number, modifiers: SelectionModifiers = {}) {
+    cancelFullSelectionRequest();
     setActiveAssetId(assetId);
     const asset = assetsRef.current.find((item) => item.id === assetId);
     if (asset) {
@@ -2145,6 +2127,7 @@ export default function App() {
   }
 
   function toggleAssetSelectionOnly(asset: AssetListItem, modifiers: SelectionModifiers = {}) {
+    cancelFullSelectionRequest();
     if (modifiers.shiftKey) {
       const range = selectionRange(asset.id);
       if (range) {
@@ -2161,9 +2144,70 @@ export default function App() {
     );
   }
 
-  function clearSelection() {
-    setSelectedAssetIds([]);
-    setSelectionAnchorId(null);
+  async function selectAllMatchingAssets() {
+    if (
+      fullSelectionInFlightRef.current ||
+      selectingAllMatches ||
+      loading ||
+      searchPending ||
+      !browseRootActive ||
+      assetTotal === 0
+    ) {
+      return;
+    }
+
+    const requestGeneration = fullSelectionRequestGenerationRef.current + 1;
+    fullSelectionRequestGenerationRef.current = requestGeneration;
+    fullSelectionInFlightRef.current = true;
+    const requestQueryKey = selectionQueryKeyRef.current;
+    const requestAssetGeneration = assetLoadGenerationRef.current;
+    const requestRefreshKey = refreshKeyRef.current;
+    const query = assetQueryRef.current;
+    const pageSize = FULL_SELECTION_PAGE_SIZE;
+    const isCurrentRequest = () =>
+      requestGeneration === fullSelectionRequestGenerationRef.current &&
+      requestQueryKey === selectionQueryKeyRef.current &&
+      requestAssetGeneration === assetLoadGenerationRef.current &&
+      requestRefreshKey === refreshKeyRef.current;
+
+    setSelectingAllMatches(true);
+    setError(null);
+    try {
+      const firstPage = await fetchAssets({ ...query, page: 1, pageSize });
+      if (!isCurrentRequest()) return;
+
+      const expectedTotal = firstPage.total;
+      const assetIds = firstPage.items.map((item) => item.id);
+      if (expectedTotal === 0 || firstPage.items.length === 0) {
+        throw new Error("查询结果在全选期间发生变化，请重试。");
+      }
+
+      const pageCount = Math.ceil(expectedTotal / pageSize);
+      for (let page = 2; page <= pageCount; page += 1) {
+        const result = await fetchAssets({ ...query, page, pageSize });
+        if (!isCurrentRequest()) return;
+        if (result.total !== expectedTotal) {
+          throw new Error("查询结果在全选期间发生变化，请重试。");
+        }
+        if (result.items.length === 0) break;
+        assetIds.push(...result.items.map((item) => item.id));
+      }
+
+      if (!isCurrentRequest()) return;
+      const uniqueAssetIds = stableAssetIds(assetIds);
+      if (uniqueAssetIds.length !== expectedTotal) {
+        throw new Error("无法选择全部匹配结果：列表已变化，请重试。");
+      }
+      setSelectedAssetIds(uniqueAssetIds);
+      setSelectionAnchorId(uniqueAssetIds[uniqueAssetIds.length - 1] ?? null);
+    } catch (reason) {
+      if (isCurrentRequest()) setError(messageFrom(reason));
+    } finally {
+      if (requestGeneration === fullSelectionRequestGenerationRef.current) {
+        fullSelectionInFlightRef.current = false;
+        setSelectingAllMatches(false);
+      }
+    }
   }
 
   const openSinglePreview = useCallback(
@@ -2243,6 +2287,7 @@ export default function App() {
       setLibraries((current) => current.filter((item) => !removedSet.has(item.id)));
       const latestQuery = assetQueryRef.current;
       if (latestQuery.libraryId !== null && removedSet.has(latestQuery.libraryId)) {
+        cancelFullSelectionRequest();
         setCurrentLibraryId(remaining[0]?.id ?? null);
         setActiveAssetId(null);
         setActiveAssetSnapshot(null);
@@ -2431,6 +2476,7 @@ export default function App() {
     assets,
     batchEditorOpen,
     changeView,
+    clearSelection,
     closeSettingsDialog,
     closeWorkflowTool,
     collectionDialogRequest,
@@ -2549,204 +2595,202 @@ export default function App() {
             onCancelSemantic={() => void cancelSemantic()}
           />
         </div>
-        <div className="topbar-actions">
-          {selectedAssetIds.length > 0 ? (
-            <div className="topbar-selection-actions" role="group" aria-label="选择操作">
-              <button className="tool-button" type="button" onClick={clearSelection}>
-                清除选择
-              </button>
-              <button
-                className={batchEditorOpen ? "tool-button is-active" : "tool-button"}
-                type="button"
-                onClick={() => setBatchEditorOpen((value) => !value)}
-              >
-                批量修正
-              </button>
-              <button
-                className="tool-button"
-                type="button"
-                onClick={() =>
-                  setCollectionDialogRequest({
-                    kind: "add-assets",
-                    assetIds: [...selectedAssetIds],
-                  })
-                }
-              >
-                加入收藏
-              </button>
-              {canMoveFromCurrentCollection && activeCollection ? (
+        {workspaceMode === "organization" && browseRootActive ? null : (
+          <div className="topbar-actions">
+            {selectedAssetIds.length > 0 ? (
+              <div className="topbar-selection-actions" role="group" aria-label="选择操作">
+                <button className="tool-button" type="button" onClick={clearSelection}>
+                  清除选择
+                </button>
+                <button
+                  className={batchEditorOpen ? "tool-button is-active" : "tool-button"}
+                  type="button"
+                  onClick={() => setBatchEditorOpen((value) => !value)}
+                >
+                  批量修正
+                </button>
                 <button
                   className="tool-button"
                   type="button"
                   onClick={() =>
                     setCollectionDialogRequest({
-                      kind: "move-assets",
-                      sourceCollectionId: activeCollection.id,
+                      kind: "add-assets",
                       assetIds: [...selectedAssetIds],
                     })
                   }
                 >
-                  移动到收藏夹
+                  加入收藏
                 </button>
-              ) : null}
-              {canRemoveFromCurrentCollection ? (
+                {canMoveFromCurrentCollection && activeCollection ? (
+                  <button
+                    className="tool-button"
+                    type="button"
+                    onClick={() =>
+                      setCollectionDialogRequest({
+                        kind: "move-assets",
+                        sourceCollectionId: activeCollection.id,
+                        assetIds: [...selectedAssetIds],
+                      })
+                    }
+                  >
+                    移动到收藏夹
+                  </button>
+                ) : null}
+                {canRemoveFromCurrentCollection ? (
+                  <button
+                    className="tool-button"
+                    type="button"
+                    disabled={collectionOperationBusy}
+                    onClick={() => void removeSelectionFromCurrentCollection()}
+                  >
+                    移出收藏
+                  </button>
+                ) : null}
                 <button
                   className="tool-button"
                   type="button"
-                  disabled={collectionOperationBusy}
-                  onClick={() => void removeSelectionFromCurrentCollection()}
+                  disabled={selectedAssetIds.length < 2}
+                  onClick={() => openWorkflowTool("compare")}
                 >
-                  移出收藏
+                  比较
                 </button>
-              ) : null}
-              <button
-                className="tool-button"
-                type="button"
-                disabled={selectedAssetIds.length < 2}
-                onClick={() => openWorkflowTool("compare")}
-              >
-                比较
-              </button>
-              <button
-                className="tool-button"
-                type="button"
-                onClick={() => openWorkflowTool("similar")}
-              >
-                找相似
-              </button>
-              <button
-                className="tool-button"
-                type="button"
-                onClick={() => openWorkflowTool("duplicates")}
-              >
-                重复审阅
-              </button>
-              {selectedAssetIds.length === 1 ? (
                 <button
                   className="tool-button"
                   type="button"
-                  onClick={() => openWorkflowTool("edit")}
+                  onClick={() => openWorkflowTool("duplicates")}
                 >
-                  编辑副本
+                  重复审阅
                 </button>
-              ) : null}
-            </div>
-          ) : null}
-          <div className="topbar-browse-controls" role="group" aria-label="浏览控制">
-            <div className="segmented" aria-label="视图模式">
-              <button
-                type="button"
-                className={viewMode === "grid" ? "is-active" : ""}
-                onClick={() => changeView("grid")}
-                aria-label="网格视图"
-                aria-keyshortcuts={appSettings.shortcuts.view.grid}
-                title={`网格视图（${appSettings.shortcuts.view.grid.toUpperCase()}）`}
-              >
-                <GridIcon width="16" height="16" />
-              </button>
-              <button
-                type="button"
-                className={viewMode === "single" ? "is-active" : ""}
-                onClick={() => changeView("single")}
-                aria-label="单图预览"
-                aria-keyshortcuts={appSettings.shortcuts.view.single}
-                title={`单图预览（${appSettings.shortcuts.view.single.toUpperCase()}）`}
-              >
-                <SingleImageIcon width="16" height="16" />
-              </button>
-            </div>
-            <label className="search-control">
-              <SearchIcon width="15" height="15" />
-              <input
-                aria-label="搜索图片"
-                placeholder="搜索文件名或路径"
-                value={filter.search ?? ""}
-                onChange={(event) =>
-                  updateFilter({ ...filter, search: event.target.value || null })
-                }
-              />
-            </label>
-            <div className="filter-popover-anchor" ref={filterPopoverRef}>
-              <button
-                className={activeFilterCount ? "tool-button is-active" : "tool-button"}
-                type="button"
-                aria-expanded={filterPopoverOpen}
-                aria-haspopup="dialog"
-                aria-controls="filter-conditions-popover"
-                onClick={() => setFilterPopoverOpen((value) => !value)}
-              >
-                <FilterIcon width="15" height="15" />
-                筛选{activeFilterCount ? ` ${activeFilterCount}` : ""}
-              </button>
-              {filterPopoverOpen ? (
-                <FilterConditionsPopover
-                  conditions={activeFilterConditions}
-                  onClear={() => updateFilter(emptyAssetFilter)}
-                  onRemove={(condition) => updateFilter(condition.remove(filter))}
+                {selectedAssetIds.length === 1 ? (
+                  <button
+                    className="tool-button"
+                    type="button"
+                    onClick={() => openWorkflowTool("edit")}
+                  >
+                    编辑副本
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="topbar-browse-controls" role="group" aria-label="浏览控制">
+              <div className="segmented" aria-label="视图模式">
+                <button
+                  type="button"
+                  className={viewMode === "grid" ? "is-active" : ""}
+                  onClick={() => changeView("grid")}
+                  aria-label="网格视图"
+                  aria-keyshortcuts={appSettings.shortcuts.view.grid}
+                  title={`网格视图（${appSettings.shortcuts.view.grid.toUpperCase()}）`}
+                >
+                  <GridIcon width="16" height="16" />
+                </button>
+                <button
+                  type="button"
+                  className={viewMode === "single" ? "is-active" : ""}
+                  onClick={() => changeView("single")}
+                  aria-label="单图预览"
+                  aria-keyshortcuts={appSettings.shortcuts.view.single}
+                  title={`单图预览（${appSettings.shortcuts.view.single.toUpperCase()}）`}
+                >
+                  <SingleImageIcon width="16" height="16" />
+                </button>
+              </div>
+              <label className="search-control">
+                <SearchIcon width="15" height="15" />
+                <input
+                  aria-label="搜索图片"
+                  placeholder="搜索文件名或路径"
+                  value={filter.search ?? ""}
+                  onChange={(event) =>
+                    updateFilter({ ...filter, search: event.target.value || null })
+                  }
                 />
-              ) : null}
-            </div>
-            <label className="sort-select">
-              <SortIcon width="15" height="15" />
-              <span className="sr-only">排序</span>
-              <select
-                aria-label="排序"
-                value={sort}
-                onChange={(event) => {
-                  setSort(event.target.value as SortField);
-                  setPage(1);
-                }}
-              >
-                {Object.entries(sortLabels).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              className="direction-control"
-              type="button"
-              onClick={() => setDirection((value) => (value === "asc" ? "desc" : "asc"))}
-              aria-label="切换排序方向"
-            >
-              {direction === "asc" ? "↑" : "↓"}
-            </button>
-          </div>
-          <div className="topbar-action-controls" role="group" aria-label="图库操作">
-            {semanticModelNotice || subjectModelNotice ? (
-              <span
-                className="topbar-model-status"
-                role="status"
-                aria-live={modelCanRetry ? "assertive" : "polite"}
-                title={[semanticModelNotice, subjectModelNotice].filter(Boolean).join("；")}
-              >
-                {[semanticModelNotice, subjectModelNotice].filter(Boolean).join("；")}
-              </span>
-            ) : null}
-            {modelCanRetry ? (
+              </label>
+              <div className="filter-popover-anchor" ref={filterPopoverRef}>
+                <button
+                  className={activeFilterCount ? "tool-button is-active" : "tool-button"}
+                  type="button"
+                  aria-expanded={filterPopoverOpen}
+                  aria-haspopup="dialog"
+                  aria-controls="filter-conditions-popover"
+                  onClick={() => setFilterPopoverOpen((value) => !value)}
+                >
+                  <FilterIcon width="15" height="15" />
+                  筛选{activeFilterCount ? ` ${activeFilterCount}` : ""}
+                </button>
+                {filterPopoverOpen ? (
+                  <FilterConditionsPopover
+                    conditions={activeFilterConditions}
+                    onClear={() => updateFilter(emptyAssetFilter)}
+                    onRemove={(condition) => updateFilter(condition.remove(filter))}
+                  />
+                ) : null}
+              </div>
+              <label className="sort-select">
+                <SortIcon width="15" height="15" />
+                <span className="sr-only">排序</span>
+                <select
+                  aria-label="排序"
+                  value={sort}
+                  onChange={(event) => {
+                    setSort(event.target.value as SortField);
+                    setPage(1);
+                  }}
+                >
+                  {Object.entries(sortLabels).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
-                className="tool-button topbar-model-control topbar-model-retry-action"
+                className="direction-control"
                 type="button"
-                onClick={() => void retryModelPreparation()}
-                disabled={analysisActionBusy || modelPreparationLoading}
+                onClick={() => setDirection((value) => (value === "asc" ? "desc" : "asc"))}
+                aria-label="切换排序方向"
               >
-                重试模型准备
+                {direction === "asc" ? "↑" : "↓"}
               </button>
-            ) : null}
-            <button
-              className="primary-action topbar-analysis-action topbar-model-control"
-              type="button"
-              onClick={() => void prepareOrAnalyze()}
-              disabled={
-                !selectedLibrary || semanticRunning || analysisActionBusy || modelPreparationLoading
-              }
-            >
-              <PlayIcon width="14" height="14" />
-              分析
-            </button>
+            </div>
+            <div className="topbar-action-controls" role="group" aria-label="图库操作">
+              {semanticModelNotice || subjectModelNotice ? (
+                <span
+                  className="topbar-model-status"
+                  role="status"
+                  aria-live={modelCanRetry ? "assertive" : "polite"}
+                  title={[semanticModelNotice, subjectModelNotice].filter(Boolean).join("；")}
+                >
+                  {[semanticModelNotice, subjectModelNotice].filter(Boolean).join("；")}
+                </span>
+              ) : null}
+              {modelCanRetry ? (
+                <button
+                  className="tool-button topbar-model-control topbar-model-retry-action"
+                  type="button"
+                  onClick={() => void retryModelPreparation()}
+                  disabled={analysisActionBusy || modelPreparationLoading}
+                >
+                  重试模型准备
+                </button>
+              ) : null}
+              <button
+                className="primary-action topbar-analysis-action topbar-model-control"
+                type="button"
+                onClick={() => void prepareOrAnalyze()}
+                disabled={
+                  !selectedLibrary ||
+                  semanticRunning ||
+                  analysisActionBusy ||
+                  modelPreparationLoading
+                }
+              >
+                <PlayIcon width="14" height="14" />
+                分析
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </header>
 
       {showBatchEditor ? (
@@ -2945,6 +2989,18 @@ export default function App() {
                       </div>
                       <div className="content-toolbar-controls">
                         <button
+                          type="button"
+                          className="tool-button content-toolbar-query"
+                          disabled={
+                            selectingAllMatches || loading || searchPending || assetTotal === 0
+                          }
+                          aria-busy={selectingAllMatches}
+                          title="选择当前完整筛选结果，包括尚未加载的图片"
+                          onClick={() => void selectAllMatchingAssets()}
+                        >
+                          {selectingAllMatches ? "正在选择…" : "选择全部匹配"}
+                        </button>
+                        <button
                           ref={aiSearchTriggerRef}
                           type="button"
                           className={
@@ -2960,6 +3016,21 @@ export default function App() {
                           <SearchIcon width="15" height="15" />
                           <span>AI 搜索</span>
                         </button>
+                        {activeAsset ? (
+                          <button
+                            type="button"
+                            className={
+                              workflowTool === "similar"
+                                ? "tool-button content-toolbar-query is-active"
+                                : "tool-button content-toolbar-query"
+                            }
+                            aria-expanded={workflowTool === "similar"}
+                            title={"查找与 " + activeAsset.fileName + " 相似的图片"}
+                            onClick={() => openWorkflowTool("similar")}
+                          >
+                            找相似
+                          </button>
+                        ) : null}
                         <label className="group-select-control">
                           <span>分组</span>
                           <select
@@ -3747,6 +3818,7 @@ function ZoomablePreview({
         {displaySource ? (
           <img
             className={`preview-image${displaySource === thumbnailSource ? " is-thumbnail" : ""}`}
+            key={`${controller.assetVersionKey}:${displaySource === controller.originalSource ? "original" : displaySource === controller.screenSource ? "screen" : "thumbnail"}`}
             src={displaySource}
             alt={asset.fileName}
             draggable={false}
@@ -3768,7 +3840,7 @@ function ZoomablePreview({
             }
             onError={
               displaySource === controller.originalSource
-                ? onOriginalError
+                ? () => onOriginalError(asset.id, controller.assetVersionKey, displaySource)
                 : displaySource === controller.screenSource
                   ? onScreenError
                   : undefined
@@ -3779,8 +3851,10 @@ function ZoomablePreview({
             <Thumbnail asset={asset} />
           </div>
         )}
-        {loadState === "loading" ? <span className="preview-loading">正在加载预览…</span> : null}
-        {loadState === "error" ? (
+        {!controller.originalSource && loadState === "loading" ? (
+          <span className="preview-loading">正在加载预览…</span>
+        ) : null}
+        {!controller.originalSource && loadState === "error" ? (
           <>
             <span className="preview-error" role="alert">
               无法加载高清预览，当前显示缩略图
@@ -3798,7 +3872,7 @@ function ZoomablePreview({
         {originalState === "error" ? (
           <>
             <span className="preview-error" role="alert">
-              原图加载失败，仍可使用屏幕预览
+              原图加载失败，当前显示{controller.screenSource ? "屏幕预览" : "缩略图"}
             </span>
             <div className="workflow-actions">
               <button type="button" onClick={retryOriginalPreview}>

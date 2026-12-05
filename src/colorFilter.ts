@@ -10,7 +10,7 @@ export function normalizeColorHueStrictness(value: number) {
 
 /**
  * Convert strictness into the minimum share of the whole image covered by the
- * selected hue range. The backend uses this same 4%–32% contract.
+ * selected hue range. The backend uses this same 4%–32% area-candidate contract.
  */
 export function colorHueMatchThreshold(strictness: number) {
   const normalized = normalizeColorHueStrictness(strictness);
@@ -31,7 +31,7 @@ export function colorHueFilterSummary(strictness: number) {
   const areaRequirement = `全图目标色面积 ≥ ${colorHueMatchThresholdPercent(strictness)}%`;
   return colorHueRequiresDominantMatch(strictness)
     ? `${areaRequirement}；且主色候选须与所选色相一致`
-    : areaRequirement;
+    : `${areaRequirement} 或醒目强调色匹配`;
 }
 
 export function colorHueStrictnessLabel(strictness: number) {

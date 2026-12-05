@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use crate::db::Repository;
 use crate::error::{AppError, AppResult};
 use crate::models::{
     ASSET_QUERY_VERSION, AssetFilter, AssetListItem, AssetQuery, AssetQueryRoot, AssetSortField,
-    LibrarySummary, SortDirection,
+    ColorPalette, LibrarySummary, SortDirection,
 };
 use crate::semantic::{SemanticClassifier, SemanticError, default_topic_model_metadata};
 use crate::source_identity::{identity_key, is_same_or_descendant};
@@ -32,6 +32,13 @@ const ASSET_PROJECTION: &str = "
         SELECT 1 FROM thumbnails t
         WHERE t.asset_id=a.id AND t.status='ready'
     )";
+
+// Strict color similarity uses product gates over cached palette coverage.
+// These thresholds are explicit matching defaults, not calibrated probabilities.
+const STRICT_COLOR_CHROMA_THRESHOLD: f64 = crate::imaging::MIN_ACCENT_CHROMA / 2.0;
+const STRICT_COLOR_NEUTRAL_MAX_AREA: f64 = 0.10;
+const STRICT_COLOR_MIN_BIDIRECTIONAL_COVERAGE: f64 = 0.75;
+const STRICT_COLOR_MAX_HUE_DELTA: f64 = 29.0 / 180.0;
 
 const LIBRARY_SCOPE_FILTER: &str = "a.library_id IN (
     WITH RECURSIVE library_scope(library_id) AS (
@@ -127,6 +134,23 @@ pub struct SimilarAsset {
     #[serde(flatten)]
     pub asset: WorkflowAsset,
     pub similarity: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SimilarityDimension {
+    Color,
+    Content,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SimilarAssetSearchResponse {
+    pub dimension: SimilarityDimension,
+    pub items: Vec<SimilarAsset>,
+    pub candidate_count: usize,
+    pub omitted_count: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -785,7 +809,7 @@ pub fn search_by_text(
         .into_iter()
         .next()
         .ok_or_else(|| AppError::InvalidArgument("model returned no text embedding".into()))?;
-    let embedded = list_embedded_assets(repository, library_id, 10_001)?;
+    let embedded = list_embedded_assets(repository, library_id, Some(10_001))?;
     let mut items = embedded
         .iter()
         .map(|candidate| SimilarAsset {
@@ -816,7 +840,7 @@ pub fn find_similar_assets(
             "minimum similarity must be between 0 and 1".into(),
         ));
     }
-    let embedded = list_embedded_assets(repository, library_id, 10_001)?;
+    let embedded = list_embedded_assets(repository, library_id, Some(10_001))?;
     let reference = embedded
         .iter()
         .find(|candidate| candidate.asset.id == asset_id)
@@ -835,6 +859,583 @@ pub fn find_similar_assets(
     Ok(items)
 }
 
+pub fn search_similar_assets(
+    repository: &Repository,
+    library_id: i64,
+    asset_id: i64,
+    dimension: SimilarityDimension,
+    limit: u32,
+) -> AppResult<SimilarAssetSearchResponse> {
+    match dimension {
+        SimilarityDimension::Color => {
+            search_similar_assets_by_color(repository, library_id, asset_id, limit)
+        }
+        SimilarityDimension::Content => {
+            search_similar_assets_by_content(repository, library_id, asset_id, limit)
+        }
+    }
+}
+
+fn search_similar_assets_by_color(
+    repository: &Repository,
+    library_id: i64,
+    asset_id: i64,
+    limit: u32,
+) -> AppResult<SimilarAssetSearchResponse> {
+    let connection = open(repository)?;
+    let sql = format!(
+        "SELECT {ASSET_PROJECTION}, cf.dominant_colors_json,
+                cf.algorithm_version, tf.algorithm_version
+         FROM assets a
+         LEFT JOIN color_features cf ON cf.asset_id=a.id
+         LEFT JOIN tone_features tf ON tf.asset_id=a.id
+         WHERE {LIBRARY_SCOPE_FILTER} AND a.file_status='present'
+         ORDER BY a.id"
+    );
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map(params![library_id], |row| {
+        Ok(ColorSearchAsset {
+            asset: map_asset(row)?,
+            palette_json: row.get(12)?,
+            color_feature_version: row.get(13)?,
+            tone_feature_version: row.get(14)?,
+        })
+    })?;
+    let records = rows.collect::<Result<Vec<_>, _>>()?;
+    let candidate_count = records.len().saturating_sub(1);
+    let reference = records
+        .iter()
+        .find(|record| record.asset.id == asset_id)
+        .ok_or_else(|| AppError::NotFound("参考照片不在当前图库中".into()))?;
+    let reference_palette = parse_current_color_palette(
+        reference.palette_json.as_deref(),
+        reference.color_feature_version.as_deref(),
+        reference.tone_feature_version.as_deref(),
+        crate::imaging::ANALYSIS_VERSION,
+        crate::imaging::COLOR_ALGORITHM_VERSION,
+    )
+    .ok_or_else(|| AppError::InvalidArgument("这张照片尚无有效配色数据，请先重新分析".into()))?;
+
+    let mut omitted_count = 0usize;
+    let mut items = Vec::with_capacity(candidate_count.min(limit as usize));
+    for candidate in records {
+        if candidate.asset.id == asset_id {
+            continue;
+        }
+        let Some(candidate_palette) = parse_current_color_palette(
+            candidate.palette_json.as_deref(),
+            candidate.color_feature_version.as_deref(),
+            candidate.tone_feature_version.as_deref(),
+            crate::imaging::ANALYSIS_VERSION,
+            crate::imaging::COLOR_ALGORITHM_VERSION,
+        ) else {
+            omitted_count += 1;
+            continue;
+        };
+        if !strict_color_palette_match(&reference_palette, &candidate_palette) {
+            continue;
+        }
+        let distance = minimum_color_transport_distance(&reference_palette, &candidate_palette);
+        items.push(SimilarAsset {
+            asset: candidate.asset,
+            similarity: (1.0 - distance).clamp(0.0, 1.0) as f32,
+        });
+    }
+    sort_similar_assets(&mut items);
+    let truncated = items.len() > limit.clamp(1, 200) as usize;
+    items.truncate(limit.clamp(1, 200) as usize);
+    Ok(SimilarAssetSearchResponse {
+        dimension: SimilarityDimension::Color,
+        items,
+        candidate_count,
+        omitted_count,
+        truncated,
+    })
+}
+
+fn search_similar_assets_by_content(
+    repository: &Repository,
+    library_id: i64,
+    asset_id: i64,
+    limit: u32,
+) -> AppResult<SimilarAssetSearchResponse> {
+    let connection = open(repository)?;
+    let reference_is_in_scope = connection.query_row(
+        &format!(
+            "SELECT EXISTS(
+                SELECT 1 FROM assets a
+                WHERE {LIBRARY_SCOPE_FILTER}
+                  AND a.file_status='present' AND a.id=?2
+            )"
+        ),
+        params![library_id, asset_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !reference_is_in_scope {
+        return Err(AppError::NotFound("参考照片不在当前图库中".into()));
+    }
+    let candidate_count = connection.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM assets a
+             WHERE {LIBRARY_SCOPE_FILTER}
+               AND a.file_status='present' AND a.id<>?2"
+        ),
+        params![library_id, asset_id],
+        |row| row.get::<_, i64>(0),
+    )? as usize;
+    drop(connection);
+
+    // Explicit content search scores every current embedding in the selected
+    // source scope. The legacy command keeps its historical 10,001-row cap.
+    let embedded = list_embedded_assets(repository, library_id, None)?;
+    let reference = embedded
+        .iter()
+        .find(|candidate| candidate.asset.id == asset_id)
+        .ok_or_else(|| AppError::NotFound("这张照片尚无可用的视觉特征，请先重新分析".into()))?;
+    if !is_valid_embedding(&reference.vector) {
+        return Err(AppError::InvalidArgument(
+            "这张照片的视觉特征无效，请先重新分析".into(),
+        ));
+    }
+
+    let mut omitted_count = candidate_count.saturating_sub(
+        embedded
+            .iter()
+            .filter(|candidate| candidate.asset.id != asset_id)
+            .count(),
+    );
+    let mut items = Vec::new();
+    for candidate in &embedded {
+        if candidate.asset.id == asset_id {
+            continue;
+        }
+        if candidate.vector.len() != reference.vector.len()
+            || !is_valid_embedding(&candidate.vector)
+        {
+            omitted_count += 1;
+            continue;
+        }
+        let similarity = cosine_similarity(&reference.vector, &candidate.vector);
+        if !similarity.is_finite() {
+            omitted_count += 1;
+            continue;
+        }
+        items.push(SimilarAsset {
+            asset: candidate.asset.clone(),
+            similarity: similarity.clamp(-1.0, 1.0),
+        });
+    }
+    sort_similar_assets(&mut items);
+    let truncated = items.len() > limit.clamp(1, 200) as usize;
+    items.truncate(limit.clamp(1, 200) as usize);
+    Ok(SimilarAssetSearchResponse {
+        dimension: SimilarityDimension::Content,
+        items,
+        candidate_count,
+        omitted_count,
+        truncated,
+    })
+}
+
+#[derive(Debug)]
+struct ColorSearchAsset {
+    asset: WorkflowAsset,
+    palette_json: Option<String>,
+    color_feature_version: Option<String>,
+    tone_feature_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OklabColor {
+    l: f64,
+    a: f64,
+    b: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WeightedOklabColor {
+    color: OklabColor,
+    area: f64,
+}
+
+fn parse_current_color_palette(
+    palette_json: Option<&str>,
+    color_feature_version: Option<&str>,
+    tone_feature_version: Option<&str>,
+    required_feature_version: &str,
+    required_palette_version: &str,
+) -> Option<Vec<WeightedOklabColor>> {
+    if color_feature_version != Some(required_feature_version)
+        || tone_feature_version != Some(required_feature_version)
+    {
+        return None;
+    }
+    let palette: ColorPalette = serde_json::from_str(palette_json?).ok()?;
+    if palette.algorithm_version != required_palette_version
+        || palette.coverage_palette.is_empty()
+        || palette.coverage_palette.len() > 5
+    {
+        return None;
+    }
+
+    let mut colors = Vec::with_capacity(palette.coverage_palette.len());
+    let mut total_area = 0.0;
+    for item in palette.coverage_palette {
+        let area = item.area_coverage;
+        if !area.is_finite() || !(0.0..=1.0).contains(&area) {
+            return None;
+        }
+        if area == 0.0 {
+            continue;
+        }
+        let color = parse_hex_oklab(&item.color)?;
+        total_area += area;
+        colors.push(WeightedOklabColor { color, area });
+    }
+    if !total_area.is_finite() || total_area <= 0.0 || total_area > 1.0 + 1e-6 {
+        return None;
+    }
+    for item in &mut colors {
+        item.area /= total_area;
+    }
+    Some(colors)
+}
+
+fn palette_chromatic_area(palette: &[WeightedOklabColor]) -> f64 {
+    palette
+        .iter()
+        .filter(|item| item.color.a.hypot(item.color.b) >= STRICT_COLOR_CHROMA_THRESHOLD)
+        .map(|item| item.area)
+        .sum()
+}
+
+fn strict_color_palette_match(
+    reference: &[WeightedOklabColor],
+    candidate: &[WeightedOklabColor],
+) -> bool {
+    let reference_chromatic_area = palette_chromatic_area(reference);
+    let candidate_chromatic_area = palette_chromatic_area(candidate);
+
+    // Treat a palette with at most 10% discernible color as neutral. Neutral
+    // references only match palettes in the same state, so a shared gray
+    // background cannot make a colorful photo look like a black-and-white one.
+    if reference_chromatic_area <= STRICT_COLOR_NEUTRAL_MAX_AREA {
+        return candidate_chromatic_area <= STRICT_COLOR_NEUTRAL_MAX_AREA;
+    }
+    if candidate_chromatic_area <= STRICT_COLOR_NEUTRAL_MAX_AREA {
+        return false;
+    }
+
+    let matched_area = maximum_compatible_chromatic_mass(reference, candidate);
+    matched_area + 1e-9
+        >= STRICT_COLOR_MIN_BIDIRECTIONAL_COVERAGE
+            * reference_chromatic_area.max(candidate_chromatic_area)
+}
+
+fn maximum_compatible_chromatic_mass(
+    reference: &[WeightedOklabColor],
+    candidate: &[WeightedOklabColor],
+) -> f64 {
+    let reference_colors = reference
+        .iter()
+        .filter(|item| item.color.a.hypot(item.color.b) >= STRICT_COLOR_CHROMA_THRESHOLD)
+        .collect::<Vec<_>>();
+    let candidate_colors = candidate
+        .iter()
+        .filter(|item| item.color.a.hypot(item.color.b) >= STRICT_COLOR_CHROMA_THRESHOLD)
+        .collect::<Vec<_>>();
+    if reference_colors.is_empty() || candidate_colors.is_empty() {
+        return 0.0;
+    }
+
+    // A small capacitated bipartite max-flow counts each palette block's area
+    // once. Incompatible hues have no edge and cannot contribute coverage.
+    let source = 0;
+    let reference_start = 1;
+    let candidate_start = reference_start + reference_colors.len();
+    let sink = candidate_start + candidate_colors.len();
+    let mut graph = vec![Vec::<TransportEdge>::new(); sink + 1];
+    for (index, color) in reference_colors.iter().enumerate() {
+        add_transport_edge(&mut graph, source, reference_start + index, color.area, 0.0);
+    }
+    for (reference_index, reference_color) in reference_colors.iter().enumerate() {
+        for (candidate_index, candidate_color) in candidate_colors.iter().enumerate() {
+            if normalized_hue_delta(reference_color.color, candidate_color.color)
+                <= STRICT_COLOR_MAX_HUE_DELTA
+            {
+                add_transport_edge(
+                    &mut graph,
+                    reference_start + reference_index,
+                    candidate_start + candidate_index,
+                    1.0,
+                    0.0,
+                );
+            }
+        }
+    }
+    for (index, color) in candidate_colors.iter().enumerate() {
+        add_transport_edge(&mut graph, candidate_start + index, sink, color.area, 0.0);
+    }
+
+    let mut matched_area = 0.0;
+    loop {
+        let mut previous = vec![None::<(usize, usize)>; graph.len()];
+        let mut visited = vec![false; graph.len()];
+        let mut queue = VecDeque::from([source]);
+        visited[source] = true;
+        while let Some(from) = queue.pop_front() {
+            for (edge_index, edge) in graph[from].iter().enumerate() {
+                if edge.capacity <= 1e-12 || visited[edge.to] {
+                    continue;
+                }
+                visited[edge.to] = true;
+                previous[edge.to] = Some((from, edge_index));
+                queue.push_back(edge.to);
+            }
+        }
+        if !visited[sink] {
+            break;
+        }
+
+        let mut amount = f64::INFINITY;
+        let mut node = sink;
+        while node != source {
+            let Some((from, edge_index)) = previous[node] else {
+                return matched_area;
+            };
+            amount = amount.min(graph[from][edge_index].capacity);
+            node = from;
+        }
+        if amount <= 1e-12 {
+            break;
+        }
+        node = sink;
+        while node != source {
+            let (from, edge_index) = previous[node].expect("path predecessor");
+            let reverse_index = graph[from][edge_index].reverse;
+            graph[from][edge_index].capacity -= amount;
+            graph[node][reverse_index].capacity += amount;
+            node = from;
+        }
+        matched_area += amount;
+    }
+    matched_area
+}
+
+fn parse_hex_oklab(value: &str) -> Option<OklabColor> {
+    let hex = value.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let red = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let green = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let blue = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some(rgb_to_oklab(red, green, blue))
+}
+
+fn rgb_to_oklab(red: u8, green: u8, blue: u8) -> OklabColor {
+    let linear = |channel: u8| {
+        let value = f64::from(channel) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let red = linear(red);
+    let green = linear(green);
+    let blue = linear(blue);
+    let l = (0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue)
+        .max(0.0)
+        .cbrt();
+    let m = (0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue)
+        .max(0.0)
+        .cbrt();
+    let s = (0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue)
+        .max(0.0)
+        .cbrt();
+    OklabColor {
+        l: 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        a: 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        b: 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    }
+}
+
+fn minimum_color_transport_distance(
+    reference: &[WeightedOklabColor],
+    candidate: &[WeightedOklabColor],
+) -> f64 {
+    minimum_color_transport_distance_with_cost(reference, candidate, perceptual_color_distance)
+}
+
+fn minimum_color_transport_distance_with_cost(
+    reference: &[WeightedOklabColor],
+    candidate: &[WeightedOklabColor],
+    pair_cost: impl Fn(OklabColor, OklabColor) -> f64,
+) -> f64 {
+    if reference.is_empty() || candidate.is_empty() {
+        return 1.0;
+    }
+    let source = 0;
+    let reference_start = 1;
+    let candidate_start = reference_start + reference.len();
+    let sink = candidate_start + candidate.len();
+    let mut graph = vec![Vec::<TransportEdge>::new(); sink + 1];
+    for (index, color) in reference.iter().enumerate() {
+        add_transport_edge(&mut graph, source, reference_start + index, color.area, 0.0);
+    }
+    for (reference_index, reference_color) in reference.iter().enumerate() {
+        for (candidate_index, candidate_color) in candidate.iter().enumerate() {
+            let cost = pair_cost(reference_color.color, candidate_color.color).clamp(0.0, 1.0);
+            add_transport_edge(
+                &mut graph,
+                reference_start + reference_index,
+                candidate_start + candidate_index,
+                1.0,
+                cost,
+            );
+        }
+    }
+    for (index, color) in candidate.iter().enumerate() {
+        add_transport_edge(&mut graph, candidate_start + index, sink, color.area, 0.0);
+    }
+
+    let mut flow: f64 = 0.0;
+    let mut total_cost: f64 = 0.0;
+    while flow < 1.0 - 1e-12 {
+        let mut distances = vec![f64::INFINITY; graph.len()];
+        let mut previous = vec![None::<(usize, usize)>; graph.len()];
+        distances[source] = 0.0;
+        for _ in 0..graph.len().saturating_sub(1) {
+            let mut changed = false;
+            for from in 0..graph.len() {
+                if !distances[from].is_finite() {
+                    continue;
+                }
+                for (edge_index, edge) in graph[from].iter().enumerate() {
+                    if edge.capacity <= 1e-12 {
+                        continue;
+                    }
+                    let next_distance = distances[from] + edge.cost;
+                    if next_distance + 1e-12 < distances[edge.to] {
+                        distances[edge.to] = next_distance;
+                        previous[edge.to] = Some((from, edge_index));
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        if !distances[sink].is_finite() {
+            return 1.0;
+        }
+        let mut amount: f64 = 1.0 - flow;
+        let mut node = sink;
+        while node != source {
+            let Some((from, edge_index)) = previous[node] else {
+                return 1.0;
+            };
+            amount = amount.min(graph[from][edge_index].capacity);
+            node = from;
+        }
+        if amount <= 1e-12 {
+            return 1.0;
+        }
+        node = sink;
+        while node != source {
+            let (from, edge_index) = previous[node].expect("path predecessor");
+            let reverse_index = graph[from][edge_index].reverse;
+            graph[from][edge_index].capacity -= amount;
+            graph[node][reverse_index].capacity += amount;
+            node = from;
+        }
+        flow += amount;
+        total_cost += amount * distances[sink];
+    }
+    total_cost.clamp(0.0, 1.0)
+}
+
+#[derive(Debug, Clone)]
+struct TransportEdge {
+    to: usize,
+    reverse: usize,
+    capacity: f64,
+    cost: f64,
+}
+
+fn add_transport_edge(
+    graph: &mut [Vec<TransportEdge>],
+    from: usize,
+    to: usize,
+    capacity: f64,
+    cost: f64,
+) {
+    let forward_reverse = graph[to].len();
+    let backward_reverse = graph[from].len();
+    graph[from].push(TransportEdge {
+        to,
+        reverse: forward_reverse,
+        capacity,
+        cost,
+    });
+    graph[to].push(TransportEdge {
+        to: from,
+        reverse: backward_reverse,
+        capacity: 0.0,
+        cost: -cost,
+    });
+}
+
+#[cfg(test)]
+fn oklab_distance(left: OklabColor, right: OklabColor) -> f64 {
+    ((left.l - right.l).powi(2) + (left.a - right.a).powi(2) + (left.b - right.b).powi(2)).sqrt()
+}
+
+fn perceptual_color_distance(left: OklabColor, right: OklabColor) -> f64 {
+    let left_chroma = left.a.hypot(left.b);
+    let right_chroma = right.a.hypot(right.b);
+    let hue_delta = normalized_hue_delta(left, right);
+
+    // Hue becomes unreliable as either color approaches neutral. Reuse the
+    // analysis accent threshold as a continuous confidence scale instead of
+    // applying a new cutoff to stored palette colors.
+    let chroma_floor = crate::imaging::MIN_ACCENT_CHROMA;
+    let left_hue_confidence = left_chroma / (left_chroma + chroma_floor);
+    let right_hue_confidence = right_chroma / (right_chroma + chroma_floor);
+    let hue_distance = (left_hue_confidence * right_hue_confidence).sqrt() * hue_delta;
+
+    // The three bounded axes are lightness, chroma, and reliable circular hue.
+    // RMS normalization keeps their combined cost in the existing [0, 1] range.
+    (((left.l - right.l).powi(2) + (left_chroma - right_chroma).powi(2) + hue_distance.powi(2))
+        / 3.0)
+        .sqrt()
+        .clamp(0.0, 1.0)
+}
+
+fn normalized_hue_delta(left: OklabColor, right: OklabColor) -> f64 {
+    let delta = (left.b.atan2(left.a) - right.b.atan2(right.a)).abs();
+    delta.min(std::f64::consts::TAU - delta) / std::f64::consts::PI
+}
+
+fn sort_similar_assets(items: &mut [SimilarAsset]) {
+    items.sort_by(|left, right| {
+        right
+            .similarity
+            .total_cmp(&left.similarity)
+            .then_with(|| left.asset.id.cmp(&right.asset.id))
+    });
+}
+
+fn is_valid_embedding(vector: &[f32]) -> bool {
+    if vector.is_empty() || !vector.iter().all(|value| value.is_finite()) {
+        return false;
+    }
+    let norm_squared = dot_product(vector, vector);
+    norm_squared.is_finite() && norm_squared > f32::EPSILON
+}
+
 pub fn build_similarity_clusters(
     repository: &Repository,
     library_id: i64,
@@ -846,7 +1447,7 @@ pub fn build_similarity_clusters(
         ));
     }
     const MAX_EMBEDDINGS: usize = 5_000;
-    let mut embedded = list_embedded_assets(repository, library_id, MAX_EMBEDDINGS + 1)?;
+    let mut embedded = list_embedded_assets(repository, library_id, Some(MAX_EMBEDDINGS + 1))?;
     let truncated = embedded.len() > MAX_EMBEDDINGS;
     embedded.truncate(MAX_EMBEDDINGS);
     for item in &mut embedded {
@@ -1420,7 +2021,7 @@ fn rollback_target(repository: &Repository, plan_id: &str) -> AppResult<(String,
 fn list_embedded_assets(
     repository: &Repository,
     library_id: i64,
-    limit: usize,
+    limit: Option<usize>,
 ) -> AppResult<Vec<EmbeddedAsset>> {
     let connection = open(repository)?;
     let active_model = connection
@@ -1460,7 +2061,7 @@ fn list_embedded_assets(
             active_model.0,
             active_model.1,
             active_model.2,
-            limit as i64
+            limit.map_or(-1, |limit| limit as i64)
         ],
         |row| {
             let dimensions = row.get::<_, i64>(12)?;
@@ -1719,7 +2320,249 @@ fn now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::ColorCandidate;
     use tempfile::TempDir;
+
+    fn test_color_candidate(color: &str, area_coverage: f64, category: &str) -> ColorCandidate {
+        ColorCandidate {
+            rank: 1,
+            color: color.into(),
+            category: category.into(),
+            area_coverage,
+            saliency_coverage: area_coverage,
+            local_contrast: 0.0,
+            chroma: 0.0,
+            spatial_coherence: 0.0,
+        }
+    }
+
+    fn test_palette(colors: &[(&str, f64, &str)]) -> Vec<WeightedOklabColor> {
+        let palette = ColorPalette {
+            algorithm_version: crate::imaging::COLOR_ALGORITHM_VERSION.into(),
+            coverage_palette: colors
+                .iter()
+                .map(|(color, area, category)| test_color_candidate(color, *area, category))
+                .collect(),
+            prominent_palette: Vec::new(),
+        };
+        let json = serde_json::to_string(&palette).expect("palette JSON");
+        parse_current_color_palette(
+            Some(&json),
+            Some(crate::imaging::ANALYSIS_VERSION),
+            Some(crate::imaging::ANALYSIS_VERSION),
+            crate::imaging::ANALYSIS_VERSION,
+            crate::imaging::COLOR_ALGORITHM_VERSION,
+        )
+        .expect("valid palette")
+    }
+
+    fn insert_similarity_fixture_asset(
+        connection: &Connection,
+        library_id: i64,
+        source_root: &Path,
+        name: &str,
+    ) -> i64 {
+        let timestamp = now();
+        let absolute_path = source_root.join(format!("{name}.jpg"));
+        connection
+            .execute(
+                "INSERT INTO assets(
+                    library_id, absolute_path, relative_path, file_name, extension,
+                    file_size, modified_at, fingerprint, first_seen_at, last_seen_at,
+                    asset_identity_key
+                 ) VALUES(?1, ?2, ?3, ?3, 'jpg', 10, 1, ?4, ?5, ?5, ?6)",
+                params![
+                    library_id,
+                    absolute_path.to_string_lossy(),
+                    format!("{name}.jpg"),
+                    format!("synthetic-{name}"),
+                    timestamp,
+                    format!("synthetic-{name}")
+                ],
+            )
+            .expect("synthetic asset row");
+        connection.last_insert_rowid()
+    }
+
+    fn insert_similarity_fixture_palette(
+        connection: &Connection,
+        asset_id: i64,
+        colors: &[(&str, f64, &str)],
+        color_feature_version: &str,
+        palette_version: &str,
+        tone_feature_version: &str,
+    ) {
+        let timestamp = now();
+        let palette = ColorPalette {
+            algorithm_version: palette_version.into(),
+            coverage_palette: colors
+                .iter()
+                .map(|(color, area, category)| test_color_candidate(color, *area, category))
+                .collect(),
+            prominent_palette: Vec::new(),
+        };
+        let json = serde_json::to_string(&palette).expect("palette JSON");
+        connection
+            .execute(
+                "INSERT INTO color_features(
+                    asset_id, dominant_colors_json, algorithm_version, analyzed_at
+                 ) VALUES(?1, ?2, ?3, ?4)",
+                params![asset_id, json, color_feature_version, timestamp],
+            )
+            .expect("color features");
+        connection
+            .execute(
+                "INSERT INTO tone_features(asset_id, algorithm_version, analyzed_at)
+                 VALUES(?1, ?2, ?3)",
+                params![asset_id, tone_feature_version, timestamp],
+            )
+            .expect("tone features");
+    }
+
+    fn insert_similarity_fixture_embedding(
+        connection: &Connection,
+        asset_id: i64,
+        model: &crate::semantic::ModelMetadata,
+        vector: &[f32],
+    ) {
+        let blob = vector
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect::<Vec<_>>();
+        connection
+            .execute(
+                "INSERT INTO semantic_embeddings(
+                    asset_id, model_name, model_version, analysis_version,
+                    source_fingerprint, dimensions, vector_blob, generated_at
+                 ) SELECT ?1, ?2, ?3, ?4, a.fingerprint, ?5, ?6, ?7
+                   FROM assets a WHERE a.id=?1",
+                params![
+                    asset_id,
+                    model.name,
+                    model.version,
+                    model.analysis_version,
+                    vector.len() as i64,
+                    blob,
+                    now()
+                ],
+            )
+            .expect("embedding row");
+    }
+
+    fn similarity_fixture() -> (TempDir, Repository, i64, Vec<i64>) {
+        let test_data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../test-data");
+        let temporary = TempDir::new_in(&test_data).expect("test-owned directory under test-data");
+        let repository = Repository::new(temporary.path().join("similarity.sqlite3"));
+        repository.initialize().expect("repository initialization");
+        let source_root = temporary.path().join("source");
+        let unrelated_root = temporary.path().join("unrelated-source");
+        let connection = open(&repository).expect("database");
+        for (root, name) in [
+            (&source_root, "Main fixture"),
+            (&unrelated_root, "Other fixture"),
+        ] {
+            connection
+                .execute(
+                    "INSERT INTO libraries(
+                        root_path, created_at, name, source_path, source_identity_key
+                     ) VALUES(?1, ?2, ?3, ?1, ?4)",
+                    params![root.to_string_lossy(), now(), name, identity_key(root),],
+                )
+                .expect("library row");
+        }
+        let library_id: i64 = connection
+            .query_row(
+                "SELECT id FROM libraries WHERE root_path=?1",
+                [source_root.to_string_lossy().as_ref()],
+                |row| row.get(0),
+            )
+            .expect("main library");
+        let unrelated_library_id: i64 = connection
+            .query_row(
+                "SELECT id FROM libraries WHERE root_path=?1",
+                [unrelated_root.to_string_lossy().as_ref()],
+                |row| row.get(0),
+            )
+            .expect("unrelated library");
+        let assets = [
+            "reference",
+            "rebalanced",
+            "exact",
+            "stale",
+            "zero-norm",
+            "wrong-dimensions",
+            "wrong-color",
+        ]
+        .iter()
+        .map(|name| insert_similarity_fixture_asset(&connection, library_id, &source_root, name))
+        .collect::<Vec<_>>();
+        let _unrelated = insert_similarity_fixture_asset(
+            &connection,
+            unrelated_library_id,
+            &unrelated_root,
+            "unrelated",
+        );
+        insert_similarity_fixture_palette(
+            &connection,
+            assets[0],
+            &[("#FF0000", 0.6, "red"), ("#0000FF", 0.4, "blue")],
+            crate::imaging::ANALYSIS_VERSION,
+            crate::imaging::COLOR_ALGORITHM_VERSION,
+            crate::imaging::ANALYSIS_VERSION,
+        );
+        insert_similarity_fixture_palette(
+            &connection,
+            assets[1],
+            &[("#FF0000", 0.8, "red"), ("#0000FF", 0.2, "blue")],
+            crate::imaging::ANALYSIS_VERSION,
+            crate::imaging::COLOR_ALGORITHM_VERSION,
+            crate::imaging::ANALYSIS_VERSION,
+        );
+        insert_similarity_fixture_palette(
+            &connection,
+            assets[2],
+            &[("#FF0000", 0.6, "red"), ("#0000FF", 0.4, "blue")],
+            crate::imaging::ANALYSIS_VERSION,
+            crate::imaging::COLOR_ALGORITHM_VERSION,
+            crate::imaging::ANALYSIS_VERSION,
+        );
+        insert_similarity_fixture_palette(
+            &connection,
+            assets[3],
+            &[("#FF0000", 1.0, "red")],
+            "stale-color-version",
+            "stale-palette-version",
+            crate::imaging::ANALYSIS_VERSION,
+        );
+        insert_similarity_fixture_palette(
+            &connection,
+            assets[6],
+            &[("#00FF00", 0.5, "green"), ("#0000FF", 0.5, "blue")],
+            crate::imaging::ANALYSIS_VERSION,
+            crate::imaging::COLOR_ALGORITHM_VERSION,
+            crate::imaging::ANALYSIS_VERSION,
+        );
+
+        let model = crate::semantic::default_topic_model_metadata();
+        connection
+            .execute(
+                "INSERT INTO semantic_models(
+                    name, version, analysis_version, license, source_url, model_sha256,
+                    tokenizer_sha256, model_path, tokenizer_path, is_active, installed_at
+                 ) VALUES(?1, ?2, ?3, 'Apache-2.0', '', '', '', '', '', 1, ?4)",
+                params![model.name, model.version, model.analysis_version, now()],
+            )
+            .expect("active semantic model");
+        insert_similarity_fixture_embedding(&connection, assets[0], &model, &[1.0, 0.0]);
+        insert_similarity_fixture_embedding(&connection, assets[1], &model, &[0.98, 0.2]);
+        insert_similarity_fixture_embedding(&connection, assets[2], &model, &[0.9, 0.43589]);
+        insert_similarity_fixture_embedding(&connection, assets[3], &model, &[f32::NAN, 0.0]);
+        insert_similarity_fixture_embedding(&connection, assets[4], &model, &[0.0, 0.0]);
+        insert_similarity_fixture_embedding(&connection, assets[5], &model, &[1.0]);
+        insert_similarity_fixture_embedding(&connection, assets[6], &model, &[-1.0, 0.0]);
+        drop(connection);
+        (temporary, repository, library_id, assets)
+    }
 
     #[test]
     fn edit_preview_decodes_only_registered_bounded_thumbnail() {
@@ -1778,6 +2621,325 @@ mod tests {
             render_edit_preview(&repository, asset_id, &EditRecipe::default(), 1_280, 720)
                 .expect("preview must use the registered thumbnail without opening source");
         assert!(rendered.starts_with("data:image/jpeg;base64,"));
+    }
+
+    #[test]
+    fn color_transport_reassigns_mass_for_the_global_minimum() {
+        let reference = [
+            WeightedOklabColor {
+                color: OklabColor {
+                    l: 0.4,
+                    a: 0.0,
+                    b: 0.0,
+                },
+                area: 0.6,
+            },
+            WeightedOklabColor {
+                color: OklabColor {
+                    l: 0.8,
+                    a: 0.0,
+                    b: 0.0,
+                },
+                area: 0.4,
+            },
+        ];
+        let candidate = [
+            WeightedOklabColor {
+                color: OklabColor {
+                    l: 0.5,
+                    a: 0.0,
+                    b: 0.0,
+                },
+                area: 0.6,
+            },
+            WeightedOklabColor {
+                color: OklabColor {
+                    l: 0.0,
+                    a: 0.0,
+                    b: 0.0,
+                },
+                area: 0.4,
+            },
+        ];
+
+        let distance = minimum_color_transport_distance(&reference, &candidate);
+        let expected_distance = 0.30 / 3.0_f64.sqrt();
+        assert!((distance - expected_distance).abs() < 1e-9);
+        assert!(
+            distance < 0.38 / 3.0_f64.sqrt(),
+            "reverse edges must reassign earlier flow"
+        );
+    }
+
+    #[test]
+    fn color_transport_respects_area_neutral_brightness_and_neighboring_colors() {
+        let red_blue_90_10 = test_palette(&[("#FF0000", 0.9, "red"), ("#0000FF", 0.1, "blue")]);
+        let red_blue_10_90 = test_palette(&[("#FF0000", 0.1, "red"), ("#0000FF", 0.9, "blue")]);
+        let blue_red_90_10 = test_palette(&[("#0000FF", 0.9, "blue"), ("#FF0000", 0.1, "red")]);
+        let ratio_distance = minimum_color_transport_distance(&red_blue_90_10, &red_blue_10_90);
+        assert!(ratio_distance > 0.0);
+        assert!(
+            (ratio_distance - minimum_color_transport_distance(&red_blue_10_90, &red_blue_90_10))
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(
+            minimum_color_transport_distance(&red_blue_90_10, &red_blue_90_10),
+            0.0
+        );
+        assert!(minimum_color_transport_distance(&red_blue_90_10, &blue_red_90_10) > 0.0);
+
+        let red = rgb_to_oklab(255, 0, 0);
+        let orange = rgb_to_oklab(255, 110, 0);
+        let blue = rgb_to_oklab(0, 0, 255);
+        assert!(perceptual_color_distance(red, orange) < perceptual_color_distance(red, blue));
+        let black = [WeightedOklabColor {
+            color: rgb_to_oklab(0, 0, 0),
+            area: 1.0,
+        }];
+        let white = [WeightedOklabColor {
+            color: rgb_to_oklab(255, 255, 255),
+            area: 1.0,
+        }];
+        let black_white_distance = minimum_color_transport_distance(&black, &white);
+        assert!((black_white_distance - 1.0 / 3.0_f64.sqrt()).abs() < 1e-8);
+    }
+
+    #[test]
+    fn strict_color_gate_rejects_neutrals_for_muted_cyan_green_and_keeps_brightness_changes() {
+        let muted_cyan_green = test_palette(&[("#A7B9B8", 1.0, "neutral")]);
+        let color = muted_cyan_green[0].color;
+        let chroma = color.a.hypot(color.b);
+        assert!(chroma > STRICT_COLOR_CHROMA_THRESHOLD);
+        assert!(chroma < crate::imaging::MIN_ACCENT_CHROMA);
+
+        let black_and_white =
+            test_palette(&[("#171717", 0.5, "neutral"), ("#E0E0E0", 0.5, "neutral")]);
+        assert!(!strict_color_palette_match(
+            &muted_cyan_green,
+            &black_and_white
+        ));
+
+        let mut same_hue_different_brightness = muted_cyan_green.clone();
+        same_hue_different_brightness[0].color.l = 0.55;
+        assert!(strict_color_palette_match(
+            &muted_cyan_green,
+            &same_hue_different_brightness
+        ));
+    }
+
+    #[test]
+    fn strict_color_gate_conserves_area_in_both_directions() {
+        let reference = test_palette(&[("#008A37", 0.5, "green"), ("#008A37", 0.5, "green")]);
+        let one_small_matching_block =
+            test_palette(&[("#008A37", 0.5, "green"), ("#777777", 0.5, "neutral")]);
+        assert!(!strict_color_palette_match(
+            &reference,
+            &one_small_matching_block
+        ));
+        assert!(!strict_color_palette_match(
+            &one_small_matching_block,
+            &reference
+        ));
+
+        let partial_green_reference =
+            test_palette(&[("#008A37", 0.2, "green"), ("#777777", 0.8, "neutral")]);
+        let green_plus_red_candidate =
+            test_palette(&[("#008A37", 0.15, "green"), ("#FF0000", 0.85, "red")]);
+        assert!(!strict_color_palette_match(
+            &partial_green_reference,
+            &green_plus_red_candidate
+        ));
+    }
+
+    #[test]
+    fn strict_color_gate_uses_raw_chroma_for_skin_and_tolerates_small_neutral_noise() {
+        let warm_skin = test_palette(&[("#E0C1AC", 1.0, "neutral")]);
+        let skin_chroma = warm_skin[0].color.a.hypot(warm_skin[0].color.b);
+        assert!(skin_chroma > STRICT_COLOR_CHROMA_THRESHOLD);
+        assert!(!crate::imaging::is_emphasis_color_rgb(224, 193, 172));
+        let neutral_gray = test_palette(&[("#777777", 1.0, "neutral")]);
+        assert!(!strict_color_palette_match(&warm_skin, &neutral_gray));
+
+        let mostly_neutral_reference =
+            test_palette(&[("#777777", 0.99, "neutral"), ("#A7B9B8", 0.01, "neutral")]);
+        assert!(strict_color_palette_match(
+            &mostly_neutral_reference,
+            &neutral_gray
+        ));
+    }
+
+    #[test]
+    fn color_transport_prefers_similar_hues_over_a_lighting_shift() {
+        let night = test_palette(&[
+            ("#14281C", 0.55, "green"),
+            ("#55452A", 0.30, "brown"),
+            ("#B08F46", 0.15, "yellow"),
+        ]);
+        let blue_orange = test_palette(&[
+            ("#19284B", 0.55, "blue"),
+            ("#E08B48", 0.30, "orange"),
+            ("#FFD08A", 0.15, "orange"),
+        ]);
+        let same_hues_mid_brightness = test_palette(&[
+            ("#4F7458", 0.55, "green"),
+            ("#A08655", 0.30, "brown"),
+            ("#E6C978", 0.15, "yellow"),
+        ]);
+
+        let old_blue_orange =
+            minimum_color_transport_distance_with_cost(&night, &blue_orange, oklab_distance);
+        let old_same_hues = minimum_color_transport_distance_with_cost(
+            &night,
+            &same_hues_mid_brightness,
+            oklab_distance,
+        );
+        let new_blue_orange = minimum_color_transport_distance(&night, &blue_orange);
+        let new_same_hues = minimum_color_transport_distance(&night, &same_hues_mid_brightness);
+
+        assert!(
+            old_blue_orange < old_same_hues,
+            "old OKLab ranks blue/orange first"
+        );
+        assert!(
+            new_same_hues < new_blue_orange,
+            "revised OKLCH ranks matching hues first"
+        );
+    }
+
+    #[test]
+    fn weak_chroma_makes_opposite_hues_a_small_continuous_cost() {
+        let weak_green = OklabColor {
+            l: 0.4,
+            a: 0.001,
+            b: 0.0,
+        };
+        let weak_magenta = OklabColor {
+            l: 0.4,
+            a: -0.005,
+            b: 0.0,
+        };
+        let neutral = OklabColor {
+            l: 0.4,
+            a: 0.0,
+            b: 0.0,
+        };
+        let low_chroma_opposite_hue = perceptual_color_distance(weak_green, weak_magenta);
+        let strong_chroma_opposite_hue = perceptual_color_distance(
+            OklabColor {
+                l: 0.4,
+                a: 0.2,
+                b: 0.0,
+            },
+            OklabColor {
+                l: 0.4,
+                a: -0.2,
+                b: 0.0,
+            },
+        );
+        let approaching_neutral = perceptual_color_distance(
+            neutral,
+            OklabColor {
+                l: 0.4,
+                a: 0.001,
+                b: 0.0,
+            },
+        );
+
+        assert!(low_chroma_opposite_hue < 0.04);
+        assert!(low_chroma_opposite_hue < strong_chroma_opposite_hue / 10.0);
+        assert!(approaching_neutral < 0.001);
+    }
+
+    #[test]
+    fn invalid_positive_palette_blocks_invalidate_the_whole_palette() {
+        let malformed = ColorPalette {
+            algorithm_version: crate::imaging::COLOR_ALGORITHM_VERSION.into(),
+            coverage_palette: vec![
+                test_color_candidate("#FF0000", 0.8, "red"),
+                test_color_candidate("not-rgb", 0.2, "blue"),
+            ],
+            prominent_palette: Vec::new(),
+        };
+        let malformed_json = serde_json::to_string(&malformed).expect("palette JSON");
+        assert!(
+            parse_current_color_palette(
+                Some(&malformed_json),
+                Some(crate::imaging::ANALYSIS_VERSION),
+                Some(crate::imaging::ANALYSIS_VERSION),
+                crate::imaging::ANALYSIS_VERSION,
+                crate::imaging::COLOR_ALGORITHM_VERSION,
+            )
+            .is_none()
+        );
+
+        let zero_area_bad_rgb = ColorPalette {
+            algorithm_version: crate::imaging::COLOR_ALGORITHM_VERSION.into(),
+            coverage_palette: vec![
+                test_color_candidate("#FF0000", 0.8, "red"),
+                test_color_candidate("not-rgb", 0.0, "blue"),
+            ],
+            prominent_palette: Vec::new(),
+        };
+        let valid_json = serde_json::to_string(&zero_area_bad_rgb).expect("palette JSON");
+        assert_eq!(
+            parse_current_color_palette(
+                Some(&valid_json),
+                Some(crate::imaging::ANALYSIS_VERSION),
+                Some(crate::imaging::ANALYSIS_VERSION),
+                crate::imaging::ANALYSIS_VERSION,
+                crate::imaging::COLOR_ALGORITHM_VERSION,
+            )
+            .expect("zero-area entry ignored")
+            .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn explicit_similarity_searches_use_separate_features_and_report_omissions() {
+        let (_temporary, repository, library_id, assets) = similarity_fixture();
+        let color = search_similar_assets(
+            &repository,
+            library_id,
+            assets[0],
+            SimilarityDimension::Color,
+            1,
+        )
+        .expect("color nearest search");
+        assert_eq!(color.dimension, SimilarityDimension::Color);
+        assert_eq!(color.candidate_count, 6);
+        assert_eq!(color.omitted_count, 3);
+        assert!(color.truncated);
+        assert_eq!(color.items.len(), 1);
+        assert_eq!(color.items[0].asset.id, assets[2]);
+        assert_eq!(color.items[0].similarity, 1.0);
+
+        let content = search_similar_assets(
+            &repository,
+            library_id,
+            assets[0],
+            SimilarityDimension::Content,
+            1,
+        )
+        .expect("content nearest search");
+        assert_eq!(content.dimension, SimilarityDimension::Content);
+        assert_eq!(content.candidate_count, 6);
+        assert_eq!(content.omitted_count, 3);
+        assert!(content.truncated);
+        assert_eq!(content.items.len(), 1);
+        assert_eq!(content.items[0].asset.id, assets[1]);
+
+        let legacy = find_similar_assets(&repository, library_id, assets[0], 1, 0.7)
+            .expect("legacy visual similarity API remains available");
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].asset.id, assets[1]);
+
+        let serialized = serde_json::to_value(&content).expect("response JSON");
+        assert_eq!(serialized["dimension"], "content");
+        assert!(serialized.get("candidateCount").is_some());
+        assert!(serialized.get("omittedCount").is_some());
+        assert!(serialized.get("truncated").is_some());
     }
 
     fn fixture_repository() -> (TempDir, Repository, i64, i64) {
