@@ -1,5 +1,7 @@
 import {
   emptyAssetFilter,
+  isSortColor,
+  normalizeCaptureMetadataFilter,
   type AssetFilter,
   type AssetQuery,
   type AssetQueryRoot,
@@ -33,6 +35,7 @@ export function assetQueryFromV1(query: AssetQueryV1): AssetQuery {
       collectionId: null,
     },
     sort: normalized.sort,
+    sortColor: normalized.sortColor,
     direction: normalized.direction,
     page: normalized.page,
     pageSize: normalized.pageSize,
@@ -59,6 +62,11 @@ export function normalizeAssetQueryV1(query: AssetQueryV1): AssetQueryV1 {
   return {
     ...query,
     version: 1,
+    sortColor: isSortColor(query.sortColor)
+      ? query.sortColor
+      : query.sort === "color_saturation" || query.sort === "color_area"
+        ? "red"
+        : undefined,
     page: Math.max(1, Math.floor(query.page) || 1),
     pageSize: Math.min(500, Math.max(1, Math.floor(query.pageSize) || DEFAULT_ASSET_PAGE_SIZE)),
     filter,
@@ -66,13 +74,35 @@ export function normalizeAssetQueryV1(query: AssetQueryV1): AssetQueryV1 {
 }
 
 function normalizeAssetQueryFilterRoot(filter: AssetFilter): AssetFilter {
+  const excludedAuxiliaryTags = [...new Set(filter.excludedAuxiliaryTags ?? [])];
+  const validRatings = filter.ratings.filter(
+    (rating) => Number.isInteger(rating) && rating >= 0 && rating <= 5,
+  );
+  const rating = validRatings.length ? Math.max(...validRatings) : null;
+  const ratings =
+    rating === null || (rating === 0 && (filter.ratingComparison ?? "gte") === "gte")
+      ? []
+      : [rating];
+  const normalizedFilter = {
+    ...filter,
+    auxiliaryTags: [...new Set(filter.auxiliaryTags)].filter(
+      (tag) => !excludedAuxiliaryTags.includes(tag),
+    ),
+    excludedAuxiliaryTags,
+    ratings,
+    ratingComparison:
+      ratings[0] === 0 ? "eq" : ratings.length ? (filter.ratingComparison ?? "gte") : "gte",
+    colorLabels: filter.unlabeledOnly ? [] : [...new Set(filter.colorLabels)],
+    unlabeledOnly: filter.unlabeledOnly === true,
+    captureMetadata: normalizeCaptureMetadataFilter(filter.captureMetadata),
+  };
   if (filter.collectionId !== null) {
-    return { ...filter, favoriteOnly: false };
+    return { ...normalizedFilter, favoriteOnly: false };
   }
   if (filter.favoriteOnly) {
-    return { ...filter, collectionId: null };
+    return { ...normalizedFilter, collectionId: null };
   }
-  return { ...filter, favoriteOnly: false, collectionId: null };
+  return { ...normalizedFilter, favoriteOnly: false, collectionId: null };
 }
 
 export function updateAssetQueryFilter(query: AssetQueryV1, filter: AssetFilter): AssetQueryV1 {

@@ -1,0 +1,130 @@
+/*
+ * Rating badges and colour-label borders on thumbnails.
+ *
+ * Imported after styles.css, so source order is the contract.
+ *
+ * The final theme block in styles.css flattens every card surface with
+ * `.photo-app :is(.asset-card-shell, .asset-card-frame, .asset-card,
+ * .asset-image-wrap) { box-shadow: none !important }` and the filmstrip tiles
+ * with `.photo-app :is(.filmstrip button, ...) { box-shadow: none !important }`.
+ * That is why the 1px colour-label ring styles.css declares has never been
+ * visible in practice. These rules therefore have to be `!important` too.
+ *
+ * Scope: the library grid card and the filmstrip under the single-image
+ * preview. The interactive RatingStars / colour controls are untouched.
+ */
+
+/* --- colour-label palette, shared by the grid card and the filmstrip tile --- */
+.photo-app .asset-card-shell.color-label-red,
+.photo-app .filmstrip button.color-label-red {
+  --manual-label-color: #e07070;
+}
+.photo-app .asset-card-shell.color-label-yellow,
+.photo-app .filmstrip button.color-label-yellow {
+  --manual-label-color: #e3bd55;
+}
+.photo-app .asset-card-shell.color-label-green,
+.photo-app .filmstrip button.color-label-green {
+  --manual-label-color: #6fb37c;
+}
+.photo-app .asset-card-shell.color-label-blue,
+.photo-app .filmstrip button.color-label-blue {
+  --manual-label-color: #6f9bd6;
+}
+.photo-app .asset-card-shell.color-label-purple,
+.photo-app .filmstrip button.color-label-purple {
+  --manual-label-color: #a987d4;
+}
+
+/* --- grid card: the frame border and an outer ring both take the label colour.
+       styles.css paints a gold rating border on `.asset-card-frame` with
+       `!important` (`.photo-app .asset-card-shell.has-rating .asset-card-frame`)
+       and the final theme block flattens every card box-shadow with
+       `!important`, so both declarations here must be `!important` and at
+       least as specific. The ring has to be an OUTER shadow: an inset shadow on
+       `.asset-image-wrap` is painted underneath the thumbnail `<img>`, which
+       fills that box exactly, so it is never visible.
+
+       The gold rule is a `border` SHORTHAND, so leaving its 1px width in place
+       would eat 1px out of the border-box on every side and shrink the
+       thumbnail the moment a star is set. The frame border must stay 0 wide
+       and the visible ring is the outer shadow, which never affects layout. --- */
+.photo-app .asset-card-shell.has-color-label .asset-card-frame,
+.photo-app .asset-card-shell.has-color-label.has-rating .asset-card-frame {
+  border: 0 !important;
+  box-shadow: 0 0 0 2px var(--manual-label-color) !important;
+}
+
+/* Only colour labels get a ring, so the gold rating border is dropped
+   entirely — width included, otherwise rated thumbnails render smaller. */
+.photo-app .asset-card-shell.has-rating:not(.has-color-label) .asset-card-frame {
+  border: 0 !important;
+}
+
+/* --- grid card: star badge, bottom-right of the thumbnail, one row above the
+       colour-label dots that sit in the card body below --- */
+.photo-app .asset-image-wrap .asset-rating-badge {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 3;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: rgba(16, 16, 16, 0.82);
+  color: #f7d06b;
+  font-size: 12px;
+  line-height: 17px;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* --- filmstrip tile: the button keeps the full-bleed thumbnail styles.css
+       gives it, and the star row sits OUTSIDE the button so it cannot shrink
+       the image. --- */
+.photo-app .filmstrip .filmstrip-tile {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.photo-app .filmstrip .filmstrip-rating-row {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  height: 14px;
+  color: #f7d06b;
+  font-size: 10px;
+  line-height: 14px;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+/* The tile background takes the label colour, matching the grid card frame.
+       The filmstrip thumbnail is `object-fit: contain` (styles.css), so the
+       letterbox area around a photo shows this background and a labelled photo
+       is recognisable without reading any badge. */
+.photo-app .filmstrip button.has-color-label {
+  border-color: var(--manual-label-color) !important;
+  box-shadow: inset 0 0 0 1px var(--manual-label-color) !important;
+  background: var(--manual-label-color) !important;
+}
+
+.photo-app .filmstrip button.has-color-label.is-active,
+.photo-app .filmstrip button.has-color-label.is-selected {
+  border-color: var(--manual-label-color) !important;
+  box-shadow:
+    inset 0 0 0 1px var(--manual-label-color),
+    0 0 0 2px var(--accent) !important;
+}
+
+/* The filmstrip row has to grow with the star row under each tile. */
+.photo-app .single-workspace {
+  grid-template-rows: minmax(0, 1fr) 122px;
+}
+
+.photo-app .single-workspace > .filmstrip {
+  min-height: 122px;
+}

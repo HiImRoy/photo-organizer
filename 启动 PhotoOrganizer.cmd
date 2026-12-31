@@ -2,6 +2,8 @@
 setlocal EnableExtensions
 rem Canonical manual build/start entry; version requirements live in package.json and checks in scripts\manual-build-start.ps1.
 rem Builds and launches the current local source; it does not run git pull.
+rem The launcher discovers and loads installed Visual Studio C++ tools when needed.
+rem The launcher keeps a WebView2 profile per application data directory.
 
 pushd "%~dp0" >nul
 if errorlevel 1 (

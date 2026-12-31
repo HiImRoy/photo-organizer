@@ -1,12 +1,19 @@
-import { emptyEffectiveClassification } from "../types";
+import { emptyCaptureMetadataFilter, emptyEffectiveClassification } from "../types";
 import { assetQueryFromV1, createAssetQueryV1 } from "../query";
+import { captureMetadataValueLabel } from "../captureMetadata";
+import { captureCameraLabel, selectedColorMetric } from "../assetCardContext";
+import { canonicalSubjectFilterValue, subjectFilterOptions } from "../classificationLabels";
 import type {
+  AssetQuery,
   AssetListItem,
   AssetFilter,
   AssetPage,
+  CaptureMetadataField,
+  CaptureMetadataOption,
   FolderSummary,
   LibrarySummary,
   CopyPlanIssue,
+  CopyExportNameSegment,
   OrganizationPlanItemV2,
   OrganizationPlanSummaryV2,
   OrganizationPlanV2,
@@ -16,11 +23,13 @@ import type {
   SemanticLabelDescriptor,
   SemanticProgress,
   SemanticRuntimeStatus,
+  SortColor,
   SortDirection,
   SortField,
 } from "../types";
 
-export type VisualFixtureScenario = "library" | "scanning" | "error" | "organization";
+export type VisualFixtureScenario =
+  "library" | "scanning" | "error" | "organization" | "large-library";
 
 export interface VisualFixture {
   scenario: VisualFixtureScenario;
@@ -83,6 +92,20 @@ const library: LibrarySummary = {
   presentCount: 18,
   missingCount: 0,
   semanticPendingCount: 7,
+};
+
+const largeLibraryAssetCount = 27_400;
+const largeLibraryRootPath = `${rootPath}\\大型合成图库`;
+const largeLibrary: LibrarySummary = {
+  ...library,
+  name: "大型随机访问验收图库",
+  rootPath: largeLibraryRootPath,
+  sourcePath: largeLibraryRootPath,
+  sourceIdentityKey: "c:/test-data/大型合成图库",
+  assetCount: largeLibraryAssetCount,
+  presentCount: largeLibraryAssetCount,
+  missingCount: 0,
+  semanticPendingCount: 0,
 };
 
 const names = [
@@ -175,16 +198,49 @@ const assets: AssetListItem[] = names.map((fileName, index) => {
   };
 });
 
+function createLargeLibraryAssets(): AssetListItem[] {
+  return Array.from({ length: largeLibraryAssetCount }, (_, index) => {
+    const template = assets[index % assets.length]!;
+    const sequence = index + 1;
+    const fileName = `Fixture-${String(sequence).padStart(5, "0")}.jpg`;
+    const captureTime = new Date(Date.UTC(2026, 0, 1) + index * 60_000).toISOString();
+
+    return {
+      ...template,
+      id: 100_000 + index,
+      libraryId: largeLibrary.id,
+      absolutePath: `${largeLibraryRootPath}\\${fileName}`,
+      relativePath: fileName,
+      fileName,
+      extension: "jpg",
+      fileSize: 2_000_000 + index * 173,
+      modifiedAt: Date.parse(captureTime),
+      captureTime,
+    };
+  });
+}
+
 export function visualCopyExportPlanFixture(): OrganizationPlanV2 {
   const scope: OrganizationPlanScopeV2 = {
     kind: "query",
     query: assetQueryFromV1(createAssetQueryV1(null)),
   };
   const rules = {
-    version: "copy-export-rules-v1" as const,
+    version: "copy-export-rules-v2" as const,
     layout: "preserve_original" as const,
     conflictPolicy: "block" as const,
-    missingCaptureTimePolicy: "block" as const,
+    missingCaptureTimePolicy: "filename_then_unknown_folder" as const,
+    markUnknownTimeInFlat: true,
+    fileName: {
+      enabled: false,
+      segments: ["capture_date", "capture_time", "original_stem"] as CopyExportNameSegment[],
+      dateFormat: "yyyy-MM-dd",
+      timeFormat: "HH-mm-ss",
+      separator: "_",
+      prefix: "",
+      suffix: "",
+      invalidCharPolicy: "block" as const,
+    },
   };
   const targetRoot = "D:/示例导出/2026 夏日行程/海岸与建筑最终交付";
   const existingTargetIssue: CopyPlanIssue = {
@@ -209,6 +265,9 @@ export function visualCopyExportPlanFixture(): OrganizationPlanV2 {
     snapshotBlake3: "visual-copy-snapshot",
     createdAt: "2026-10-23T03:30:00Z",
     rules,
+    filenameTimeCount: 0,
+    modifiedTimeCount: 0,
+    unknownTimeCount: 0,
     tree: {
       name: "海岸与建筑最终交付",
       relativePath: "",
@@ -258,6 +317,13 @@ export function visualCopyExportPlanFixture(): OrganizationPlanV2 {
       targetPath: `${targetRoot}/巴塞罗那海岸线与现代建筑_晨间光影长目录名称校验/青岛海岸_晨雾_001.jpg`,
       status: "blocked",
       issues: [existingTargetIssue],
+      timeSource: "exif",
+      effectiveTime: "2026-08-01T06:18:00",
+      targetFileName: "青岛海岸_晨雾_001.jpg",
+      cameraModel: "X-T5",
+      lensModel: "XF 23mm F1.4",
+      rating: 4,
+      category: "landscape",
     },
     {
       ordinal: 2,
@@ -275,6 +341,13 @@ export function visualCopyExportPlanFixture(): OrganizationPlanV2 {
       targetPath: `${targetRoot}/室内空间与展览记录/建筑立面_几何阴影_002.webp`,
       status: "blocked",
       issues: [existingTargetIssue],
+      timeSource: "exif",
+      effectiveTime: "2026-08-02T07:18:00",
+      targetFileName: "建筑立面_几何阴影_002.webp",
+      cameraModel: "X-T5",
+      lensModel: null,
+      rating: null,
+      category: null,
     },
   ];
   return { summary, items, itemTotal: 10, itemPage: 1, itemPageSize: 100 };
@@ -283,11 +356,15 @@ export function visualCopyExportPlanFixture(): OrganizationPlanV2 {
 export function visualFixtureFromSearch(search: string): VisualFixture | null {
   const value = new URLSearchParams(search).get("visual-fixture");
   if (!isScenario(value)) return null;
+  const fixtureLibrary = value === "large-library" ? largeLibrary : library;
+  const fixtureAssets =
+    value === "error" ? [] : value === "large-library" ? createLargeLibraryAssets() : assets;
+  const semanticGroupAssets = value === "large-library" ? fixtureAssets : assets;
 
   return {
     scenario: value,
-    libraries: value === "error" ? [] : [library],
-    assets: value === "error" ? [] : assets,
+    libraries: value === "error" ? [] : [fixtureLibrary],
+    assets: fixtureAssets,
     progress:
       value === "scanning"
         ? {
@@ -387,7 +464,7 @@ export function visualFixtureFromSearch(search: string): VisualFixture | null {
         labelId,
         displayName,
         categoryGroup: "scene",
-        assetCount: assets.filter(
+        assetCount: semanticGroupAssets.filter(
           (asset) => asset.classification.primaryCategory.effective === labelId,
         ).length,
       })),
@@ -395,16 +472,19 @@ export function visualFixtureFromSearch(search: string): VisualFixture | null {
         labelId: "outdoor",
         displayName: "室外",
         categoryGroup: "context",
-        assetCount: assets.filter((asset) =>
+        assetCount: semanticGroupAssets.filter((asset) =>
           asset.semanticLabels.some((label) => label.labelId === "outdoor"),
         ).length,
       },
     ],
-    folders: [
-      { relativePath: "", assetCount: 18 },
-      { relativePath: "精选", assetCount: 8 },
-      { relativePath: "待交付", assetCount: 6 },
-    ],
+    folders:
+      value === "large-library"
+        ? [{ relativePath: "", assetCount: largeLibraryAssetCount }]
+        : [
+            { relativePath: "", assetCount: 18 },
+            { relativePath: "精选", assetCount: 8 },
+            { relativePath: "待交付", assetCount: 6 },
+          ],
     startupError: value === "error" ? "测试夹具：无法打开本地索引，请检查应用日志。" : null,
   };
 }
@@ -417,13 +497,12 @@ export function fixtureAssetPage(
     page: number;
     pageSize: number;
     filter: AssetFilter;
+    sortColor?: SortColor;
   },
 ): AssetPage {
   const filtered = fixture.assets.filter((asset) => matchesFilter(asset, options.filter));
   const sorted = [...filtered].sort((left, right) => {
-    const comparison = compareAsset(left, right, options.sort);
-    if (comparison !== 0) return options.direction === "asc" ? comparison : -comparison;
-    return left.fileName.localeCompare(right.fileName, "zh-CN");
+    return compareAsset(left, right, options.sort, options.direction, options.sortColor ?? "red");
   });
   const offset = (options.page - 1) * options.pageSize;
   return {
@@ -432,6 +511,145 @@ export function fixtureAssetPage(
     page: options.page,
     pageSize: options.pageSize,
   };
+}
+
+function fixtureMatchingAssets(fixture: VisualFixture, query: AssetQuery): AssetListItem[] {
+  if (query.root.kind === "source" && query.root.libraryId !== library.id) return [];
+  const filter = {
+    ...query.filter,
+    favoriteOnly: query.root.kind === "favorites",
+    collectionId: query.root.kind === "collection" ? query.root.collectionId : null,
+  };
+  return fixture.assets.filter((asset) => matchesFilter(asset, filter));
+}
+
+export function fixtureMatchingAssetIds(fixture: VisualFixture, query: AssetQuery): number[] {
+  return fixtureMatchingAssets(fixture, query).map((asset) => asset.id);
+}
+
+const fixtureSubjectOptions = subjectFilterOptions([]);
+const fixtureValidSubjectIds = new Set(fixtureSubjectOptions.map((option) => option.value));
+
+function fixtureSubjectIds(asset: AssetListItem): Set<string> {
+  const labels = new Set(
+    asset.classification.auxiliaryTags.effective
+      .map(canonicalSubjectFilterValue)
+      .filter((id) => fixtureValidSubjectIds.has(id)),
+  );
+  if (!labels.size && asset.semanticStatus === "completed") labels.add("subject_unknown");
+  return labels;
+}
+
+export function fixtureSubjectCounts(
+  fixture: VisualFixture,
+  query: AssetQuery,
+): SemanticGroupSummary[] {
+  const scoped = {
+    ...query,
+    filter: {
+      ...query.filter,
+      auxiliaryTags: [],
+      excludedAuxiliaryTags: [],
+      semanticMatch: "any" as const,
+    },
+  };
+  const assets = fixtureMatchingAssets(fixture, scoped);
+  const options = subjectFilterOptions(fixture.semanticCatalog);
+  const counts = new Map<string, number>();
+  for (const asset of assets) {
+    const labels = fixtureSubjectIds(asset);
+    for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return options.map(({ value, label }) => ({
+    labelId: value,
+    displayName: label,
+    categoryGroup: "subject",
+    assetCount: counts.get(value) ?? 0,
+  }));
+}
+
+export function fixtureAssetNeighbor(
+  fixture: VisualFixture,
+  query: AssetQuery,
+  assetId: number,
+  direction: "next" | "previous",
+): AssetListItem | null {
+  if (query.root.kind === "source" && query.root.libraryId !== library.id) return null;
+
+  const filter: AssetFilter = {
+    ...query.filter,
+    favoriteOnly: query.root.kind === "favorites",
+    collectionId: query.root.kind === "collection" ? query.root.collectionId : null,
+  };
+  const sorted = fixture.assets
+    .filter((asset) => matchesFilter(asset, filter))
+    .sort((left, right) => {
+      return compareAsset(left, right, query.sort, query.direction, query.sortColor ?? "red");
+    });
+  const index = sorted.findIndex((asset) => asset.id === assetId);
+  if (index < 0) return null;
+  return sorted[index + (direction === "next" ? 1 : -1)] ?? null;
+}
+
+export function fixtureCaptureMetadataOptions(
+  fixture: VisualFixture,
+  query: AssetQuery,
+  field: CaptureMetadataField,
+): CaptureMetadataOption[] {
+  if (query.root.kind === "source" && query.root.libraryId !== library.id) return [];
+
+  const filter: AssetFilter = {
+    ...query.filter,
+    favoriteOnly: query.root.kind === "favorites",
+    collectionId: query.root.kind === "collection" ? query.root.collectionId : null,
+    captureMetadata: { ...emptyCaptureMetadataFilter(), ...query.filter.captureMetadata },
+  };
+  filter.captureMetadata![field] = [];
+
+  const counts = new Map<string, number>();
+  for (const asset of fixture.assets) {
+    if (!matchesFilter(asset, filter)) continue;
+    const value = fixtureCaptureMetadataValue(asset, field);
+    if (value !== null) counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+
+  return [...counts.entries()]
+    .map(([value, assetCount]) => ({
+      value,
+      label: captureMetadataValueLabel(field, value),
+      assetCount,
+    }))
+    .sort((left, right) => {
+      if (field === "camera" || field === "lens") {
+        return left.label.localeCompare(right.label, "zh-CN");
+      }
+      return Number(left.value) - Number(right.value);
+    });
+}
+
+function fixtureCaptureMetadataValue(
+  asset: AssetListItem,
+  field: CaptureMetadataField,
+): string | null {
+  switch (field) {
+    case "camera":
+      return captureCameraLabel(asset.cameraMake, asset.cameraModel);
+    case "lens":
+      return asset.lensModel?.trim().replace(/\s+/g, " ") || null;
+    case "focalLength":
+      return asset.focalLength === null ? null : String(Number(asset.focalLength.toFixed(6)));
+    case "shutter": {
+      const raw = asset.exposureTime?.trim().replace(/\s*(?:s|sec|secs|second|seconds)\.?$/i, "");
+      if (!raw) return null;
+      const fraction = raw.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+      const seconds = fraction ? Number(fraction[1]) / Number(fraction[2]) : Number(raw);
+      return Number.isFinite(seconds) && seconds > 0 ? String(Number(seconds.toFixed(9))) : null;
+    }
+    case "aperture":
+      return asset.aperture === null ? null : String(Number(asset.aperture.toFixed(3)));
+    case "iso":
+      return asset.iso !== null && asset.iso > 0 ? String(Math.round(asset.iso)) : null;
+  }
 }
 
 function semanticLabelsFor(index: number) {
@@ -529,27 +747,100 @@ function matchesFilter(asset: AssetListItem, filter: AssetFilter) {
   // still be exercised without inventing a second mutable data store.
   if (filter.favoriteOnly && asset.rating < 4) return false;
   if (filter.collectionId !== null) return false;
+  if (filter.capturedFrom && (asset.captureTime?.slice(0, 10) ?? "") < filter.capturedFrom) {
+    return false;
+  }
+  if (filter.capturedTo && (asset.captureTime?.slice(0, 10) ?? "") > filter.capturedTo) {
+    return false;
+  }
+  for (const field of ["camera", "lens", "focalLength", "shutter", "aperture", "iso"] as const) {
+    const selected = filter.captureMetadata?.[field] ?? [];
+    if (selected.length === 0) continue;
+    const value = fixtureCaptureMetadataValue(asset, field);
+    if (value === null || !selected.includes(value)) return false;
+  }
   if (filter.search) {
     const search = filter.search.toLocaleLowerCase();
     if (!asset.fileName.toLocaleLowerCase().includes(search)) return false;
   }
   if (filter.analysisStatus && asset.semanticStatus !== filter.analysisStatus) return false;
   const ratingThreshold = filter.ratings.length > 0 ? Math.max(...filter.ratings) : null;
-  if (ratingThreshold !== null && asset.rating < ratingThreshold) return false;
+  if (ratingThreshold !== null) {
+    const comparison = filter.ratingComparison ?? "gte";
+    if (
+      comparison === "eq"
+        ? asset.rating !== ratingThreshold
+        : comparison === "lte"
+          ? asset.rating > ratingThreshold
+          : asset.rating < ratingThreshold
+    )
+      return false;
+  }
+  if (filter.unlabeledOnly && asset.colorLabel !== null) return false;
   if (filter.colorLabels.length > 0) {
     if (!asset.colorLabel || !filter.colorLabels.includes(asset.colorLabel)) return false;
   }
+  if (
+    filter.orientations?.length ||
+    filter.aspectRatios?.length ||
+    filter.minLongEdge != null ||
+    filter.maxLongEdge != null
+  ) {
+    if (!asset.width || !asset.height || asset.width <= 0 || asset.height <= 0) return false;
+    const orientation =
+      asset.width === asset.height
+        ? "square"
+        : asset.width > asset.height
+          ? "landscape"
+          : "portrait";
+    if (filter.orientations?.length && !filter.orientations.includes(orientation)) return false;
+    const longEdge = Math.max(asset.width, asset.height);
+    const ratio = longEdge / Math.min(asset.width, asset.height);
+    if (
+      filter.aspectRatios?.length &&
+      !filter.aspectRatios.some((value) => {
+        const [a, b] = value.split(":").map(Number);
+        const target = Math.max(a, b) / Math.min(a, b);
+        return Number.isFinite(target) && Math.abs(ratio - target) / target <= 0.01;
+      })
+    )
+      return false;
+    if (filter.minLongEdge != null && longEdge < filter.minLongEdge) return false;
+    if (filter.maxLongEdge != null && longEdge > filter.maxLongEdge) return false;
+  }
+  if (filter.formats?.length) {
+    const format = asset.extension.toLowerCase() === "jpeg" ? "jpg" : asset.extension.toLowerCase();
+    if (!filter.formats.some((value) => value === format)) return false;
+  }
+  if (filter.capturedTimeFrom || filter.capturedTimeTo) {
+    const match = asset.captureTime?.match(/[T ]([01]\d|2[0-3]):([0-5]\d)/);
+    if (!match) return false;
+    const time = `${match[1]}:${match[2]}`;
+    const from = filter.capturedTimeFrom ?? "00:00";
+    const to = filter.capturedTimeTo ?? "23:59";
+    if (from <= to ? time < from || time > to : time < from && time > to) return false;
+  }
+  // The fixture has no collection membership store, so an excluded collection is empty.
   if (filter.primaryCategories.length > 0) {
     if (!filter.primaryCategories.includes(asset.classification.primaryCategory.effective ?? "")) {
       return false;
     }
   }
   if (filter.auxiliaryTags.length > 0) {
-    const actual = new Set(asset.classification.auxiliaryTags.effective);
-    const matches = filter.auxiliaryTags.map((label) => actual.has(label));
+    const actual = fixtureSubjectIds(asset);
+    const matches = filter.auxiliaryTags.map((label) =>
+      actual.has(canonicalSubjectFilterValue(label)),
+    );
     if (filter.semanticMatch === "all" ? !matches.every(Boolean) : !matches.some(Boolean)) {
       return false;
     }
+  }
+  if (filter.excludedAuxiliaryTags?.length) {
+    const actual = fixtureSubjectIds(asset);
+    if (
+      filter.excludedAuxiliaryTags.some((label) => actual.has(canonicalSubjectFilterValue(label)))
+    )
+      return false;
   }
   if (filter.toneLabels.length > 0 && !filter.toneLabels.includes(asset.toneLabel ?? "")) {
     return false;
@@ -592,21 +883,75 @@ export function fixtureThumbnail(assetId: number): string {
 
 function isScenario(value: string | null): value is VisualFixtureScenario {
   return (
-    value === "library" || value === "scanning" || value === "error" || value === "organization"
+    value === "library" ||
+    value === "scanning" ||
+    value === "error" ||
+    value === "organization" ||
+    value === "large-library"
   );
 }
 
-function compareAsset(left: AssetListItem, right: AssetListItem, sort: SortField): number {
+type FixtureSortValue = string | number | null;
+
+function compareAsset(
+  left: AssetListItem,
+  right: AssetListItem,
+  sort: SortField,
+  direction: SortDirection,
+  sortColor: SortColor,
+): number {
+  const leftValue = fixtureSortValue(left, sort, sortColor);
+  const rightValue = fixtureSortValue(right, sort, sortColor);
+  if (leftValue === null && rightValue !== null) return 1;
+  if (leftValue !== null && rightValue === null) return -1;
+
+  let comparison = 0;
+  if (typeof leftValue === "number" && typeof rightValue === "number") {
+    comparison = leftValue - rightValue;
+  } else if (typeof leftValue === "string" && typeof rightValue === "string") {
+    comparison = leftValue.localeCompare(rightValue, "zh-CN");
+  }
+  if (comparison !== 0) return direction === "asc" ? comparison : -comparison;
+  return left.fileName.localeCompare(right.fileName, "zh-CN") || left.id - right.id;
+}
+
+function fixtureSortValue(
+  asset: AssetListItem,
+  sort: SortField,
+  sortColor: SortColor,
+): FixtureSortValue {
   switch (sort) {
     case "capture_time":
-      return (left.captureTime ?? "").localeCompare(right.captureTime ?? "");
-    case "modified_time":
-      return left.modifiedAt - right.modifiedAt;
-    case "brightness":
-      return (left.brightness ?? -1) - (right.brightness ?? -1);
-    case "saturation":
-      return (left.saturation ?? -1) - (right.saturation ?? -1);
+      return asset.captureTime?.trim() || null;
     case "file_name":
-      return left.fileName.localeCompare(right.fileName, "zh-CN");
+      return asset.fileName;
+    case "modified_time":
+      return Number.isFinite(asset.modifiedAt) ? asset.modifiedAt : null;
+    case "focal_length":
+      return positiveFinite(asset.focalLength);
+    case "aperture":
+      return positiveFinite(asset.aperture);
+    case "iso":
+      return positiveFinite(asset.iso);
+    case "saturation":
+      return finiteNumber(asset.saturation);
+    case "contrast":
+      return finiteNumber(asset.contrast);
+    case "brightness":
+      return finiteNumber(asset.brightness);
+    case "rating":
+      return finiteNumber(asset.rating);
+    case "color_saturation":
+      return selectedColorMetric(asset, sortColor, "saturation");
+    case "color_area":
+      return selectedColorMetric(asset, sortColor, "area");
   }
+}
+
+function positiveFinite(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function finiteNumber(value: number | null): number | null {
+  return value !== null && Number.isFinite(value) ? value : null;
 }

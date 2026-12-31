@@ -116,8 +116,92 @@ function Get-FrontendDependencyState([string]$LockSignature) {
     return "ready; Vite, TypeScript, and Tauri CLI are present and the lockfile marker matches"
 }
 
-function Test-MsvcBuildTools {
+function Get-MsvcCompilerPair {
     $clPath = Get-CommandPath "cl.exe"
+    $linkPath = Get-CommandPath "link.exe"
+    if ($clPath -and $linkPath -and
+        (Split-Path -Parent $clPath) -eq (Split-Path -Parent $linkPath) -and
+        (Test-Path -LiteralPath $clPath -PathType Leaf) -and
+        (Test-Path -LiteralPath $linkPath -PathType Leaf)) {
+        return $clPath
+    }
+    return $null
+}
+
+function Test-InstalledMsvcTools([string]$InstallationPath) {
+    if ($InstallationPath -notmatch '^[A-Za-z]:\\' -or
+        -not (Test-Path -LiteralPath (Join-Path $InstallationPath "Common7\Tools\VsDevCmd.bat") -PathType Leaf)) {
+        return $false
+    }
+    $toolsRoot = Join-Path $InstallationPath "VC\Tools\MSVC"
+    if (-not (Test-Path -LiteralPath $toolsRoot -PathType Container)) { return $false }
+    try {
+        $securityModule = Join-Path $PSHOME "Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1"
+        Import-Module -Name $securityModule -ErrorAction Stop
+    }
+    catch { return $false }
+    foreach ($version in (Get-ChildItem -LiteralPath $toolsRoot -Directory -ErrorAction SilentlyContinue)) {
+        $bin = Join-Path $version.FullName "bin\Hostx64\x64"
+        $valid = $true
+        foreach ($tool in @("cl.exe", "link.exe")) {
+            $path = Join-Path $bin $tool
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { $valid = $false; break }
+            $signature = Get-AuthenticodeSignature -LiteralPath $path -ErrorAction SilentlyContinue
+            if (-not $signature -or $signature.Status -ne "Valid" -or
+                $signature.SignerCertificate.Subject -notmatch '(?:^|,\s*)O=Microsoft Corporation(?:,|$)') {
+                $valid = $false
+                break
+            }
+        }
+        if ($valid) { return $true }
+    }
+    return $false
+}
+
+function Import-VisualStudioEnvironment([string]$InstallationPath) {
+    if (-not (Test-InstalledMsvcTools $InstallationPath)) { return $false }
+    $devCmd = Join-Path $InstallationPath "Common7\Tools\VsDevCmd.bat"
+
+    # Capture the developer environment from a child command processor. Only
+    # import it into this launcher after verifying the compiler and linker.
+    $command = "call `"$devCmd`" -arch=x64 -host_arch=x64 -no_logo >nul && set"
+    $lines = @(& $env:ComSpec /d /s /c $command 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        return $false
+    }
+    $variables = @{}
+    foreach ($line in $lines) {
+        if ("$line" -match '^([^=]+)=(.*)$') {
+            $variables[$matches[1]] = $matches[2]
+        }
+    }
+    if (-not $variables.ContainsKey("Path")) {
+        return $false
+    }
+    $foundPair = $false
+    foreach ($entry in ($variables["Path"] -split ";")) {
+        if (-not $entry) { continue }
+        $entry = $entry.Trim('"')
+        try {
+            if ((Test-Path -LiteralPath (Join-Path $entry "cl.exe") -PathType Leaf) -and
+                (Test-Path -LiteralPath (Join-Path $entry "link.exe") -PathType Leaf)) {
+                $foundPair = $true
+                break
+            }
+        }
+        catch { continue }
+    }
+    if (-not $foundPair) {
+        return $false
+    }
+    foreach ($name in $variables.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $variables[$name], "Process")
+    }
+    return [bool](Get-MsvcCompilerPair)
+}
+
+function Test-MsvcBuildTools {
+    $clPath = Get-MsvcCompilerPair
     if ($clPath) {
         return "available through cl.exe at $clPath"
     }
@@ -131,16 +215,70 @@ function Test-MsvcBuildTools {
     if ($programFiles) {
         $vswhereCandidates += Join-Path $programFiles "Microsoft Visual Studio\Installer\vswhere.exe"
     }
+    $vswhereOnPath = Get-CommandPath "vswhere.exe"
+    if ($vswhereOnPath) { $vswhereCandidates += $vswhereOnPath }
+
+    $installations = @()
 
     foreach ($vswhere in $vswhereCandidates) {
         if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) {
             continue
         }
-        $installation = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null)
+        $installation = @(& $vswhere -all -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null)
         $vswhereExitCode = $LASTEXITCODE
-        $installationPath = (($installation | ForEach-Object { "$_" }) -join "").Trim()
-        if ($vswhereExitCode -eq 0 -and $installationPath -and (Test-Path -LiteralPath $installationPath -PathType Container)) {
-            return "available in Visual Studio at $installationPath"
+        if ($vswhereExitCode -eq 0) {
+            $installations += @($installation | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        }
+    }
+
+    # Visual Studio installations may be registered on a non-system drive.
+    foreach ($registryPath in @(
+        "HKLM:\SOFTWARE\Microsoft\VisualStudio\SxS\VS7",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\SxS\VS7",
+        "HKCU:\SOFTWARE\Microsoft\VisualStudio\SxS\VS7"
+    )) {
+        if (-not (Test-Path -LiteralPath $registryPath)) { continue }
+        try {
+            $properties = Get-ItemProperty -LiteralPath $registryPath -ErrorAction Stop
+            foreach ($property in $properties.PSObject.Properties) {
+                if ($property.Name -match '^\d+\.\d+$' -and $property.Value -is [string]) {
+                    $installations += $property.Value
+                }
+            }
+        }
+        catch { continue }
+    }
+    $instancesRoot = Join-Path $env:ProgramData "Microsoft\VisualStudio\Packages\_Instances"
+    if (Test-Path -LiteralPath $instancesRoot -PathType Container) {
+        foreach ($instance in (Get-ChildItem -LiteralPath $instancesRoot -Directory -ErrorAction SilentlyContinue)) {
+            $statePath = Join-Path $instance.FullName "state.json"
+            if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { continue }
+            try {
+                $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+                if ($state.PSObject.Properties["installationPath"] -and $state.installationPath) {
+                    $installations += [string]$state.installationPath
+                }
+            }
+            catch { continue }
+        }
+    }
+    # Some installations retain only the shared setup locations. Try the
+    # conventional IDE sibling after checking its Microsoft-signed tools.
+    try {
+        $setup = Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\VisualStudio\Setup" -ErrorAction Stop
+        foreach ($propertyName in @("CachePath", "SharedInstallationPath")) {
+            if ($setup.PSObject.Properties[$propertyName] -and $setup.$propertyName) {
+                $parent = Split-Path -Parent ([string]$setup.$propertyName)
+                if ($parent) { $installations += Join-Path $parent "IDE" }
+            }
+        }
+    }
+    catch { }
+    if ($env:VSINSTALLDIR) { $installations += $env:VSINSTALLDIR }
+    foreach ($installationPath in ($installations | Select-Object -Unique)) {
+        if ($installationPath -and (Test-Path -LiteralPath $installationPath -PathType Container) -and
+            (Import-VisualStudioEnvironment $installationPath)) {
+            return "available through Visual Studio at $installationPath"
         }
     }
     return $null
@@ -368,12 +506,14 @@ try {
     if ([string]::IsNullOrWhiteSpace($dataDirectoryValue)) {
         $dataDirectoryValue = Join-Path ([System.IO.Path]::GetTempPath()) "PhotoOrganizer-dev-data"
     }
-    $webViewDirectoryValue = $env:PHOTO_ORGANIZER_WEBVIEW_DATA_DIR
-    if ([string]::IsNullOrWhiteSpace($webViewDirectoryValue)) {
-        $webViewDirectoryValue = Join-Path ([System.IO.Path]::GetTempPath()) ("PhotoOrganizer-webview2-{0}" -f [guid]::NewGuid().ToString("N"))
-    }
     $dataDirectory = Resolve-ConfiguredDirectory "App data directory" $dataDirectoryValue
-    $webViewDirectory = Resolve-ConfiguredDirectory "WebView2 profile directory" $webViewDirectoryValue
+    $webViewDirectoryValue = $env:PHOTO_ORGANIZER_WEBVIEW_DATA_DIR
+    if ([string]::IsNullOrWhiteSpace($webViewDirectoryValue) -and $dataDirectory) {
+        $webViewDirectoryValue = Join-Path $dataDirectory "webview2-profile"
+    }
+    $webViewDirectory = if ($webViewDirectoryValue) {
+        Resolve-ConfiguredDirectory "WebView2 profile directory" $webViewDirectoryValue
+    } else { $null }
 
     $frontendDependencyState = "not checked"
     if ($lockSignature) {

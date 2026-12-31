@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -68,28 +68,50 @@ const semanticProgress: SemanticProgress = {
   error: null,
 };
 
-function renderTaskStatus(overrides: Partial<ComponentProps<typeof BackgroundTaskStatus>> = {}) {
-  return render(
+function taskStatusElement(overrides: Partial<ComponentProps<typeof BackgroundTaskStatus>> = {}) {
+  const props: ComponentProps<typeof BackgroundTaskStatus> = {
+    scanProgress: null,
+    semanticProgress: null,
+    scanRunning: false,
+    semanticRunning: false,
+    cancellingScan: false,
+    onCancelScan: vi.fn(),
+    onDismissScan: vi.fn(),
+    onPauseResumeSemantic: vi.fn(),
+    onCancelSemantic: vi.fn(),
+    ...overrides,
+  };
+
+  return (
     <div className="photo-app">
       <div className="library-stat">
-        <BackgroundTaskStatus
-          scanProgress={null}
-          semanticProgress={null}
-          scanRunning={false}
-          semanticRunning={false}
-          cancellingScan={false}
-          onCancelScan={vi.fn()}
-          onDismissScan={vi.fn()}
-          onPauseResumeSemantic={vi.fn()}
-          onCancelSemantic={vi.fn()}
-          {...overrides}
-        />
+        <BackgroundTaskStatus {...props} />
       </div>
-    </div>,
+    </div>
   );
 }
 
+function renderTaskStatus(overrides: Partial<ComponentProps<typeof BackgroundTaskStatus>> = {}) {
+  return render(taskStatusElement(overrides));
+}
+
 describe("BackgroundTaskStatus", () => {
+  it("shows the effective batch ceiling and reduction reason", async () => {
+    const user = userEvent.setup();
+    renderTaskStatus({
+      semanticProgress: {
+        ...semanticProgress,
+        executionBackend: "direct_ml",
+        requestedBatchSize: 32,
+        actualBatchSize: 8,
+        batchReductionReason: "显存预算不足",
+      },
+      semanticRunning: true,
+    });
+    await user.click(screen.getByRole("button", { name: "查看后台任务" }));
+    expect(screen.getByText(/当前批量上限 8 张 · 请求 32 张/)).toBeInTheDocument();
+    expect(screen.getByText("降批原因：显存预算不足")).toBeInTheDocument();
+  });
   it("keeps scan details collapsed until the compact status is clicked", async () => {
     const user = userEvent.setup();
     renderTaskStatus({
@@ -114,17 +136,17 @@ describe("BackgroundTaskStatus", () => {
     expect(screen.queryByRole("dialog", { name: "后台任务详情" })).not.toBeInTheDocument();
   });
 
-  it("omits performance diagnostics when older scan progress has no counters", async () => {
+  it("omits processing diagnostics when older scan progress has no decision counts", async () => {
     const user = userEvent.setup();
     renderTaskStatus({ scanProgress, scanRunning: true });
 
     await user.click(screen.getByRole("button", { name: "查看后台任务" }));
 
-    expect(screen.queryByRole("group", { name: "扫描性能诊断" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "扫描处理计数" })).not.toBeInTheDocument();
     expect(screen.getByText("发现 20")).toBeInTheDocument();
   });
 
-  it("keeps aggregate timings when legacy diagnostics lack the stage breakdown", async () => {
+  it("hides timing diagnostics from legacy scan performance data", async () => {
     const user = userEvent.setup();
     renderTaskStatus({
       scanProgress: { ...scanProgress, currentPath: null, performance: legacyScanPerformance },
@@ -133,14 +155,15 @@ describe("BackgroundTaskStatus", () => {
 
     await user.click(screen.getByRole("button", { name: "查看后台任务" }));
 
-    const diagnostics = screen.getByRole("group", { name: "扫描性能诊断" });
-    const lookupRow = within(diagnostics).getByText("元数据 / 归属查询").parentElement;
-    expect(lookupRow).toHaveTextContent("6.0 ms");
-    expect(diagnostics).not.toHaveTextContent("文件元数据");
-    expect(diagnostics).not.toHaveTextContent("处理计数");
+    expect(screen.queryByRole("group", { name: "扫描处理计数" })).not.toBeInTheDocument();
+    expect(screen.queryByText("性能计时")).not.toBeInTheDocument();
+    expect(screen.queryByText("6.0 ms")).not.toBeInTheDocument();
+    expect(screen.getByText("发现 20")).toBeInTheDocument();
+    expect(screen.getByText("完成 3")).toBeInTheDocument();
+    expect(screen.getByText("失败 1")).toBeInTheDocument();
   });
 
-  it("shows cumulative scan timings and identifies nested image-processing metrics", async () => {
+  it("keeps processing counts while hiding detailed timings", async () => {
     const user = userEvent.setup();
     renderTaskStatus({
       scanProgress: {
@@ -153,30 +176,25 @@ describe("BackgroundTaskStatus", () => {
 
     await user.click(screen.getByRole("button", { name: "查看后台任务" }));
 
-    const diagnostics = screen.getByRole("group", { name: "扫描性能诊断" });
+    const diagnostics = screen.getByRole("group", { name: "扫描处理计数" });
     expect(diagnostics).toHaveAttribute("aria-live", "off");
     const expectMetric = (label: string, value: string) => {
       const row = within(diagnostics).getByText(label).parentElement;
       expect(row).toHaveTextContent(value);
     };
 
-    expectMetric("图片发现", "1.3 ms");
-    expectMetric("元数据 / 归属查询", "6.0 ms");
-    expectMetric("其中：文件元数据", "2.0 ms");
-    expectMetric("其中：已有资源查询", "1.3 ms");
-    expectMetric("其中：缓存探测", "0 μs");
-    expectMetric("其中：归属查询", "2.0 ms");
     expectMetric("新文件已判定需处理", "3 张");
     expectMetric("已有文件需重分析", "4 张");
     expectMetric("已有文件跳过", "2 张");
-    expectMetric("读文件 / 指纹", "8.5 ms");
-    expectMetric("图像处理总计", "20.0 ms");
-    expectMetric("其中：缩略图解码", "8.0 ms");
-    expectMetric("其中：特征分析", "1.3 ms");
-    expectMetric("数据库写入", "3.5 ms");
-    expect(diagnostics).toHaveTextContent("可能并行重叠");
-    expect(diagnostics).toHaveTextContent("不代表墙钟时长");
-    expect(diagnostics).toHaveTextContent("不要重复相加");
+    expect(screen.queryByText("性能计时")).not.toBeInTheDocument();
+    expect(screen.queryByText("20.0 ms")).not.toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "扫描进度" })).toHaveAttribute(
+      "aria-valuenow",
+      "20",
+    );
+    expect(screen.getByText("发现 20")).toBeInTheDocument();
+    expect(screen.getByText("完成 3")).toBeInTheDocument();
+    expect(screen.getByText("失败 1")).toBeInTheDocument();
     expect(diagnostics).not.toHaveTextContent("C:\\");
   });
 
@@ -243,6 +261,65 @@ describe("BackgroundTaskStatus", () => {
     expect(resumeButton).toBeEnabled();
     await user.click(resumeButton);
     expect(onPauseResumeSemantic).toHaveBeenCalledOnce();
+  });
+
+  it("shows client-observed elapsed time and a stable ETA, freezing while paused", () => {
+    vi.useFakeTimers();
+    try {
+      const initialProgress = { ...semanticProgress, total: 8, processed: 0 };
+      const view = render(
+        taskStatusElement({ semanticProgress: initialProgress, semanticRunning: true }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "查看后台任务" }));
+
+      const timing = () => screen.getByLabelText(/已用时间和预计剩余时间/);
+      expect(timing()).toHaveTextContent("（00:00:00/--:--:--）");
+
+      act(() => vi.advanceTimersByTime(2500));
+      view.rerender(
+        taskStatusElement({
+          semanticProgress: { ...initialProgress, processed: 1 },
+          semanticRunning: true,
+        }),
+      );
+      act(() => vi.advanceTimersByTime(1500));
+      expect(timing()).toHaveTextContent("（00:00:04/00:00:18）");
+      act(() => vi.advanceTimersByTime(1000));
+      expect(timing()).toHaveTextContent("（00:00:05/00:00:18）");
+
+      const pausedProgress = { ...initialProgress, processed: 1, status: "paused" };
+      view.rerender(taskStatusElement({ semanticProgress: pausedProgress, semanticRunning: true }));
+      expect(timing()).toHaveTextContent("（00:00:05/00:00:18）");
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(timing()).toHaveTextContent("（00:00:05/00:00:18）");
+
+      view.rerender(
+        taskStatusElement({
+          semanticProgress: { ...pausedProgress, status: "running" },
+          semanticRunning: true,
+        }),
+      );
+      act(() => vi.advanceTimersByTime(1000));
+      view.rerender(
+        taskStatusElement({
+          semanticProgress: { ...initialProgress, processed: 2 },
+          semanticRunning: true,
+        }),
+      );
+      act(() => vi.advanceTimersByTime(1000));
+      expect(timing()).toHaveTextContent("（00:00:07/00:00:18）");
+
+      view.rerender(
+        taskStatusElement({
+          semanticProgress: { ...semanticProgress, jobId: "semantic-2", total: 20, processed: 0 },
+          semanticRunning: true,
+        }),
+      );
+      expect(timing()).toHaveTextContent("（00:00:00/--:--:--）");
+      expect(timing()).not.toHaveTextContent("NaN");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows the actual semantic execution backend", async () => {

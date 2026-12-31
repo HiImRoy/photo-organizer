@@ -41,8 +41,10 @@ style. Every adjacent button group (dialog footers, toolbar actions, filter
 controls, pagination and card actions) must use a shared component class or
 shared tokenized variant for geometry. Before adding a new action, check the
 computed height, border radius, border, line-height, and flex alignment against
-its neighboring actions in both dark and light themes. Visual regression checks
-must include mixed primary/secondary groups and narrow desktop widths.
+its neighboring actions in both dark and light themes. When changing shared
+control geometry, check mixed primary/secondary actions in dark and light themes
+at a narrow desktop width; unrelated visual changes do not require the full
+viewport matrix.
 The left navigation rail is a structural layout boundary, not a third card:
 its outer shell must remain transparent and borderless when the direct
 “图库” and “筛选” modules already provide their own single silhouettes.
@@ -53,6 +55,27 @@ buttons, close buttons, toolbar actions, filter controls, pagination, card
 actions, workflow actions, and dialog footers. Circular selection/color
 indicators are the only intentional exception and must be explicitly styled as
 circular states rather than square buttons.
+
+### Gallery density, keyboard selection, and panel resizing
+
+- Keep photo cards focused on the image, filename, and a small number of useful
+  labels. Detailed continuous analysis values belong in the inspector unless a
+  task explicitly needs them on the card. Keep file metadata readable and
+  compact; allow related fields to wrap instead of forcing a crowded row.
+- Keep current-image focus separate from batch selection. Space toggles an
+  explicitly focused grid card or filmstrip photo; when focus is on the
+  non-interactive gallery surface or document body and a photo is active, it
+  falls back to that photo in grid or single-preview mode. Switching view
+  modes returns focus to the gallery. Preserve the active preview and other
+  selected IDs.
+  Ignore key repeats, Shift/Ctrl/Meta/Alt, IME composition, text editing,
+  native non-gallery controls, dialogs/workflows, and organization mode.
+- Use soft neutral grays for light-theme workspace surfaces with readable text
+  and a neutral backdrop around photos. UI surface colors must not tint or
+  otherwise distort the apparent image color.
+- Major workspace panels share one `--workspace-panel-gap` token. Keep
+  panel-resize hit targets inside that gap and separate from scroll tracks and
+  thumbs so resizing and vertical scrolling remain independently usable.
 
 ### Thumbnail-only processing invariant
 
@@ -101,45 +124,42 @@ Each implementation task must:
    check as mandatory for every change.
 6. Review the final diff.
 7. Update relevant documentation.
-8. Report checks that were not run and unresolved risks honestly.
+8. Report relevant skipped checks and unresolved blockers honestly.
 
 ### Risk-based verification
 
-Use the smallest verification set that covers the changed behavior, and expand
-it when a change crosses shared boundaries or raises regression risk:
+Use one verification owner for each change. The main agent reviews and accepts
+the result but reuses the owner's passing evidence instead of rerunning the
+same suite. Run one focused pass based on scope:
 
-- Documentation- or comment-only changes: check formatting on changed
-  documents and run `git diff --check`. No new tests, application tests, lint,
-  type checks, or builds are required unless the change also alters executable
-  code or a generated/configuration contract.
-- Isolated CSS or a small UI component: check formatting on changed files and
-  run the related Vitest suite when component behavior or DOM contracts change.
-  For visual changes, inspect the affected view at the relevant theme and
-  viewport sizes. A local fix does not automatically require every viewport in
-  the full visual matrix.
-- Shared TypeScript logic: check changed-file formatting, lint and typecheck,
-  and run the affected tests. Include every known consumer when shared behavior
-  changes.
-- Rust, IPC, database, import, or analysis changes: run the relevant Rust tests
-  and static checks; include affected frontend tests when an IPC or user-facing
-  contract is involved. Keep filesystem tests within `test-data/` or test-owned
+- Documentation or comment only: check formatting on changed documents and run
+  `git diff --check`; no code tests, lint, type checks, or builds.
+- Small UI or CSS change: run one focused regression check when behavior or DOM
+  contracts change. For a visual change, inspect one representative scenario in
+  the affected theme and viewport. Shared control-geometry changes also cover
+  mixed primary/secondary actions in dark and light themes at a narrow desktop
+  width.
+- Shared TypeScript change: run the typecheck and affected tests once; include
+  known consumers only when the shared behavior affects them.
+- Native, IPC, database, import, or analysis change: run the directly affected
+  suite or check once, plus a frontend check only when the changed contract
+  reaches the frontend. Keep filesystem tests within `test-data/` or test-owned
   temporary directories.
-- Startup or packaging changes: preserve the manual launch contract below and
-  verify `scripts/manual-build-start.ps1 -CheckOnly` and the frontend build.
-- Escalate frontend changes to the full frontend suite when shared UI/state or
-  cross-feature behavior makes targeted coverage insufficient. Escalate Rust,
-  IPC, or database changes to all-target Rust tests when shared contracts,
-  migrations, or safety boundaries are involved. Run full static checks/builds
-  for cross-module, dependency/configuration, startup/packaging changes, or
-  when the affected area cannot be isolated confidently. CI and release
-  validation retain their full required checks; this local matrix does not
-  reduce them.
+- Expand to full suites or broader static/build checks only when shared
+  contracts, migrations, safety boundaries, cross-module behavior, or required
+  CI/release gates make focused coverage insufficient.
+- Startup or packaging code/configuration changes must preserve the manual
+  launch contract below and pass `scripts/manual-build-start.ps1 -CheckOnly`
+  and a frontend build. A production build that already builds the frontend
+  counts for that check; do not run a duplicate standalone frontend build.
+  Packaging-only acceptance follows the existing release gates. Installer
+  generation remains separately authorized below.
 
-When a check fails, first isolate and rerun the failing test or command to
-distinguish a reproducible failure from an intermittent or environment issue.
-Do not hide a failure by disabling or weakening its test, suppressing its
-output, or repeatedly rerunning until it passes. Fix a reproducible failure or
-report it with the evidence. Always identify checks that were not run.
+If a relevant check fails, isolate it once to determine whether the failure is
+reproducible. Fix failures caused by the change; report reproducible blockers
+with evidence and identify unrelated baseline or environment failures without
+repeated remediation or rerunning the same suite. Never weaken tests or hide
+output. Report material skipped checks and unresolved blockers.
 
 ### Manual launch contract
 
@@ -151,8 +171,33 @@ resources, or build/start commands must update this entry, its implementation in
 `scripts/manual-build-start.ps1`, and the README instructions in the same task.
 
 Changes that affect startup or packaging are not complete until
-`scripts/manual-build-start.ps1 -CheckOnly` and the frontend build have been
-verified. Do not replace this entry with a browser-only development command.
+`scripts/manual-build-start.ps1 -CheckOnly` and a frontend build have been
+verified. A production build that already builds the frontend satisfies the
+frontend check. Do not replace this entry with a browser-only development
+command.
+
+### Installer generation authorization
+
+Generate or copy installer artifacts only when the user explicitly asks for
+installer generation. Code changes, bug fixes, verification, acceptance, and
+preparation requests do not by themselves authorize building or copying an
+installer. These tasks may still run the development checks required by the
+risk-based verification matrix, including frontend-only checks when appropriate.
+
+### Local Windows packaging tool cache policy
+
+- Before local Windows packaging, check for working installed tools and complete
+  Tauri caches, then reuse them. Reuse NSIS where applicable; use WiX only when
+  MSI output is requested, and reuse a cached offline WebView2 installer when
+  needed. Preserve working caches.
+- Avoid commands that automatically download or refresh tools that are already
+  available and working.
+- If a required component is missing or unusable and a download is necessary,
+  ask before downloading and identify the exact component.
+- If Tauri attempts a download despite a suitable cache, prefer the verified
+  cached tool with the freshly built executable and the same Tauri
+  bundle settings.
+  Do not change product or installation behavior to bypass the download.
 
 ## Safety constraints
 
@@ -207,7 +252,7 @@ A task is complete only when:
 - No original test fixture is unexpectedly modified.
 - User-visible behavior is documented.
 - The final diff has been reviewed.
-- Any skipped checks and unresolved failures are reported honestly.
+- Material skipped checks and unresolved blockers are reported honestly.
 
 ## Agent delegation and ownership
 

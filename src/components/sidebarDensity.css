@@ -1,0 +1,51 @@
+.photo-app .left-panel .sidebar-tone-color-section {
+  padding-top: 6px !important;
+}
+
+.photo-app .left-panel .sidebar-tone-color-section .sidebar-filter-subsection {
+  gap: 2px;
+  padding-top: 0;
+}
+
+.photo-app
+  .left-panel
+  .sidebar-tone-color-section
+  .sidebar-filter-subsection
+  + .sidebar-filter-subsection {
+  margin-top: 4px;
+  padding-top: 5px;
+}
+
+.photo-app .left-panel .sidebar-tone-color-section .color-range-filter {
+  gap: 3px;
+  padding: 0;
+}
+
+.photo-app .left-panel .sidebar-tone-color-section .color-range-wheel-wrap {
+  min-height: 160px;
+}
+
+.photo-app .left-panel .sidebar-tone-color-section .color-range-hue-gradient,
+.photo-app .left-panel .sidebar-tone-color-section .color-range-wheel {
+  width: min(100%, 160px);
+}
+
+.photo-app .left-panel .sidebar-tone-color-section .color-range-strictness {
+  gap: 3px;
+  margin-top: 0;
+  padding-top: 4px;
+}
+
+.photo-app .left-panel .sidebar-tone-range-subsection .range-filters {
+  gap: 3px;
+}
+
+.photo-app .left-panel .sidebar-tone-range-subsection .range-filter-card {
+  gap: 4px;
+  padding: 5px 0 4px;
+}
+
+.photo-app .left-panel .sidebar-tone-range-subsection .range-slider-scale > span {
+  color: var(--text-muted);
+  font-variant-numeric: normal;
+}

@@ -59,6 +59,38 @@ function setupWheel(center: number | null, width: number | null, strictness = 0.
 }
 
 describe("ColorRangeFilter", () => {
+  it("keeps the compact wheel beside a readable color match and strictness control", () => {
+    setupWheel(210, 60, 0.65);
+
+    const layout = screen.getByTestId("color-range-filter").firstElementChild;
+    expect(layout).toHaveClass("color-range-layout");
+    expect(layout?.firstElementChild).toHaveClass("color-range-wheel-wrap");
+    expect(layout?.lastElementChild).toHaveClass("color-range-controls");
+    expect(screen.getByText("匹配颜色")).toBeInTheDocument();
+    expect(screen.getByText("蓝色")).toBeInTheDocument();
+    expect(screen.getByText("180°–240°")).toBeInTheDocument();
+    expect(screen.getByRole("slider", { name: "颜色匹配严格程度" })).toBeInTheDocument();
+  });
+
+  it("keeps the strictness label concise and preserves its accessible scale", () => {
+    setupWheel(90, 60, 0.65);
+
+    expect(screen.getByText("匹配严格度")).toBeInTheDocument();
+    expect(screen.getByText("严格 · 65%", { selector: "output" })).toHaveAttribute(
+      "aria-live",
+      "polite",
+    );
+    const strictnessSlider = screen.getByRole("slider", { name: "颜色匹配严格程度" });
+    expect(strictnessSlider).toHaveAttribute("step", "5");
+    expect(strictnessSlider).toHaveAttribute("aria-valuetext", "严格 65%");
+    expect(screen.queryByText("宽松")).not.toBeInTheDocument();
+    expect(screen.queryByText("平衡")).not.toBeInTheDocument();
+    expect(screen.queryByText("点空白色环定位 · 拖弧旋转 · 拖端点调边界")).not.toBeInTheDocument();
+    const summary = screen.getByText(/全图目标色面积/);
+    expect(summary).toHaveClass("sr-only");
+    expect(strictnessSlider).toHaveAttribute("aria-describedby", summary.id);
+  });
+
   it("maps the top of the wheel to zero and neighboring positions across 360 consistently", () => {
     const { wheel, onChange } = setupWheel(null, null);
     const track = screen.getByTestId("color-range-track");
@@ -223,6 +255,11 @@ describe("ColorRangeFilter", () => {
     expect(screen.getByText("全图目标色面积 ≥ 18% 或醒目强调色匹配")).toBeInTheDocument();
   });
 
+  it("hides the clear control until a color range is selected", () => {
+    setupWheel(null, null);
+    expect(screen.queryByRole("button", { name: "清除颜色范围" })).not.toBeInTheDocument();
+  });
+
   it("keeps keyboard endpoint adjustments above the minimum width", () => {
     const { onChange } = setupWheel(90, 15);
     fireEvent.keyDown(screen.getByRole("slider", { name: "调整色相范围起点" }), {
@@ -253,8 +290,12 @@ describe("ColorRangeFilter", () => {
     const { onChange } = setupWheel(120, 45);
     expect(screen.getByTestId("color-range-handle-start")).toBeInTheDocument();
     expect(screen.getByTestId("color-range-handle-end")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "清除" }));
+    const clearButton = screen.getByRole("button", { name: "清除颜色范围" });
+    expect(clearButton).toHaveAttribute("title", "清除颜色范围");
+    expect(clearButton.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(clearButton);
 
     expect(onChange).toHaveBeenCalledWith(null, null);
+    expect(document.activeElement).toBe(screen.getByRole("slider", { name: "颜色匹配严格程度" }));
   });
 });

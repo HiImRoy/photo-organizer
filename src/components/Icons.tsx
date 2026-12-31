@@ -99,7 +99,7 @@ export function MoonIcon(props: IconProps) {
 export function SettingsIcon(props: IconProps) {
   return (
     <IconBase {...props}>
-      <g transform="translate(4 0)">
+      <g transform="translate(0.2 -0.9) scale(1.45)" strokeWidth={1.8 / 1.45}>
         <path d="M9 3.5v1.2a4.8 4.8 0 0 1 1.25.52l1.04-.74 1.23 1.23-.74 1.04c.22.39.4.8.52 1.25h1.2v1.74h-1.2a4.8 4.8 0 0 1-.52 1.25l.74 1.04-1.23 1.23-1.04-.74a4.8 4.8 0 0 1-1.25.52v1.2H7.26v-1.2a4.8 4.8 0 0 1-1.25-.52l-1.04.74-1.23-1.23.74-1.04a4.8 4.8 0 0 1-.52-1.25h-1.2V8h1.2c.12-.45.3-.86.52-1.25l-.74-1.04 1.23-1.23 1.04.74a4.8 4.8 0 0 1 1.25-.52V3.5H9Z" />
         <circle cx="8.13" cy="8.87" r="1.7" />
       </g>

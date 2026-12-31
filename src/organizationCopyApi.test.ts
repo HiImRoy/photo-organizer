@@ -10,6 +10,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 import {
   cancelCopyExport,
   createOrganizationPlanV2,
+  fetchAssets,
+  fetchCaptureMetadataOptions,
   confirmCopyExportRollback,
   getCopyExportJob,
   getCopyExportRuntimeStatus,
@@ -25,18 +27,76 @@ import {
   startCopyExport,
 } from "./api";
 import { assetQueryFromV1, createAssetQueryV1 } from "./query";
-import type { CopyExportRules, CreateOrganizationPlanV2Request } from "./types";
+import {
+  emptyAssetFilter,
+  type CopyExportRules,
+  type CreateOrganizationPlanV2Request,
+} from "./types";
 
 const rules: CopyExportRules = {
-  version: "copy-export-rules-v1",
+  version: "copy-export-rules-v2",
   layout: "preserve_original",
   conflictPolicy: "block",
-  missingCaptureTimePolicy: "block",
+  missingCaptureTimePolicy: "filename_then_unknown_folder",
+  markUnknownTimeInFlat: true,
+  fileName: {
+    enabled: false,
+    segments: ["capture_date", "capture_time", "original_stem"],
+    dateFormat: "yyyy-MM-dd",
+    timeFormat: "HH-mm-ss",
+    separator: "_",
+    prefix: "",
+    suffix: "",
+    invalidCharPolicy: "block",
+  },
 };
 
 beforeEach(() => invokeMock.mockReset());
 
 describe("safe copy organization IPC clients", () => {
+  it("converts the V1 capture filter query before requesting a field facet", async () => {
+    const query = {
+      ...createAssetQueryV1(7),
+      sort: "file_name" as const,
+      direction: "asc" as const,
+      page: 4,
+      filter: {
+        ...emptyAssetFilter,
+        search: "coast",
+        captureMetadata: {
+          ...emptyAssetFilter.captureMetadata!,
+          camera: ["FUJIFILM X-T5"],
+          lens: ["XF16-55mmF2.8"],
+        },
+      },
+    };
+    invokeMock.mockResolvedValue([]);
+
+    await fetchCaptureMetadataOptions(query, "shutter");
+
+    expect(invokeMock).toHaveBeenCalledWith("query_capture_metadata_options", {
+      query: assetQueryFromV1({ ...query, page: 1, pageSize: 120 }),
+      field: "shutter",
+    });
+  });
+
+  it("preserves color sorting in the full asset query sent to the backend", async () => {
+    const query = {
+      ...createAssetQueryV1(7),
+      sort: "color_saturation" as const,
+      sortColor: "cyan" as const,
+      direction: "asc" as const,
+      page: 2,
+    };
+    invokeMock.mockResolvedValue({ items: [], total: 0, page: 2, pageSize: 120 });
+
+    await fetchAssets(query);
+
+    expect(invokeMock).toHaveBeenCalledWith("query_assets", {
+      query: assetQueryFromV1({ ...query, pageSize: 120 }),
+    });
+  });
+
   it("grants the user-selected existing parent directory", async () => {
     invokeMock.mockResolvedValue({ grantId: "grant-1", displayPath: "D:/Exports" });
 

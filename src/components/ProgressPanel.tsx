@@ -18,13 +18,6 @@ const stageLabels: Record<string, string> = {
   failed: "导入失败",
 };
 
-function formatScanDuration(microseconds: number): string {
-  if (microseconds < 1000) return `${microseconds} μs`;
-  const milliseconds = microseconds / 1000;
-  if (milliseconds < 1000) return `${milliseconds.toFixed(1)} ms`;
-  return `${(milliseconds / 1000).toFixed(2)} s`;
-}
-
 export function ProgressPanel({
   progress,
   taskName,
@@ -40,10 +33,6 @@ export function ProgressPanel({
       : 0;
   const operationLabel = terminal ? (stageLabels[progress.stage] ?? progress.stage) : "导入中";
   const performance = progress.performance;
-  const hasMetadataLookupBreakdown =
-    performance?.fileMetadataUs !== undefined ||
-    performance?.existingAssetLookupUs !== undefined ||
-    performance?.cacheProbeUs !== undefined;
   const hasProcessingDecisionCounts =
     performance?.coldFiles !== undefined || performance?.reanalyzedFiles !== undefined;
 
@@ -102,93 +91,30 @@ export function ProgressPanel({
           {progress.error}
         </div>
       ) : null}
-      {performance ? (
+      {hasProcessingDecisionCounts ? (
         <section
-          className="scan-performance"
+          className="scan-processing-counts"
           role="group"
-          aria-label="扫描性能诊断"
+          aria-label="扫描处理计数"
           aria-live="off"
         >
-          <div className="scan-performance-heading">
-            <strong>性能计时</strong>
-            <span>累计值 · 并行阶段可能重叠</span>
+          <div className="scan-processing-heading">
+            <strong>处理计数</strong>
           </div>
-          <dl className="scan-performance-grid">
+          <dl className="scan-processing-grid">
             <div>
-              <dt>图片发现</dt>
-              <dd>{formatScanDuration(performance.discoveryUs)}</dd>
-            </div>
-            <div>
-              <dt>元数据 / 归属查询</dt>
-              <dd>
-                {formatScanDuration(performance.metadataLookupUs + performance.ownershipLookupUs)}
-              </dd>
-            </div>
-            {hasMetadataLookupBreakdown ? (
-              <>
-                <div className="is-child">
-                  <dt>其中：文件元数据</dt>
-                  <dd>{formatScanDuration(performance.fileMetadataUs ?? 0)}</dd>
-                </div>
-                <div className="is-child">
-                  <dt>其中：已有资源查询</dt>
-                  <dd>{formatScanDuration(performance.existingAssetLookupUs ?? 0)}</dd>
-                </div>
-                <div className="is-child">
-                  <dt>其中：缓存探测</dt>
-                  <dd>{formatScanDuration(performance.cacheProbeUs ?? 0)}</dd>
-                </div>
-                <div className="is-child">
-                  <dt>其中：归属查询</dt>
-                  <dd>{formatScanDuration(performance.ownershipLookupUs)}</dd>
-                </div>
-              </>
-            ) : null}
-            <div>
-              <dt>读文件 / 指纹</dt>
-              <dd>{formatScanDuration(performance.fingerprintUs)}</dd>
+              <dt>新文件已判定需处理</dt>
+              <dd>{performance?.coldFiles ?? 0} 张</dd>
             </div>
             <div>
-              <dt>图像处理总计</dt>
-              <dd>{formatScanDuration(performance.imageProcessingUs)}</dd>
-            </div>
-            <div className="is-child">
-              <dt>其中：缩略图解码</dt>
-              <dd>{formatScanDuration(performance.thumbnailDecodeUs)}</dd>
-            </div>
-            <div className="is-child">
-              <dt>其中：特征分析</dt>
-              <dd>{formatScanDuration(performance.featureAnalysisUs)}</dd>
+              <dt>已有文件需重分析</dt>
+              <dd>{performance?.reanalyzedFiles ?? 0} 张</dd>
             </div>
             <div>
-              <dt>数据库写入</dt>
-              <dd>{formatScanDuration(performance.databaseWriteUs)}</dd>
+              <dt>已有文件跳过</dt>
+              <dd>{performance?.skippedFiles ?? 0} 张</dd>
             </div>
           </dl>
-          {hasProcessingDecisionCounts ? (
-            <>
-              <div className="scan-performance-heading">
-                <strong>处理计数</strong>
-              </div>
-              <dl className="scan-performance-grid">
-                <div>
-                  <dt>新文件已判定需处理</dt>
-                  <dd>{performance.coldFiles ?? 0} 张</dd>
-                </div>
-                <div>
-                  <dt>已有文件需重分析</dt>
-                  <dd>{performance.reanalyzedFiles ?? 0} 张</dd>
-                </div>
-                <div>
-                  <dt>已有文件跳过</dt>
-                  <dd>{performance.skippedFiles} 张</dd>
-                </div>
-              </dl>
-            </>
-          ) : null}
-          <p className="scan-performance-note">
-            阶段是累计工作耗时，可能并行重叠，不代表墙钟时长。元数据明细和归属查询已计入查询总计；图像处理子项已计入图像处理总计，不要重复相加。
-          </p>
         </section>
       ) : null}
     </section>

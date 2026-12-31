@@ -60,6 +60,25 @@ export function DetailPanel({
     ? semanticLabelsForDisplay(asset.semanticLabels, catalog ?? [])
     : [];
   const automaticOther = asset ? isAutomaticOther(asset) : false;
+  const shootingProperties = asset
+    ? [
+        {
+          label: "相机",
+          value: [asset.cameraMake, asset.cameraModel].filter(Boolean).join(" ") || null,
+        },
+        { label: "镜头", value: asset.lensModel?.trim() || null },
+        {
+          label: "焦距",
+          value: asset.focalLength ? `${formatCaptureNumber(asset.focalLength)} mm` : null,
+        },
+        {
+          label: "光圈",
+          value: asset.aperture ? `f/${formatCaptureNumber(asset.aperture)}` : null,
+        },
+        { label: "快门", value: formatShutterSpeed(asset.exposureTime) },
+        { label: "ISO", value: asset.iso ? `ISO ${Math.round(asset.iso)}` : null },
+      ]
+    : [];
 
   return (
     <aside className="right-panel" aria-label="图片详情">
@@ -87,7 +106,7 @@ export function DetailPanel({
             </div>
 
             <DetailSection title="文件">
-              <dl className="property-list">
+              <dl className="property-list file-property-list">
                 <Property label="格式" value={asset.extension.toUpperCase()} />
                 <Property
                   label="尺寸"
@@ -102,22 +121,19 @@ export function DetailPanel({
               <ImageHistogram key={asset.id} asset={asset} />
             </DetailSection>
 
-            <DetailSection title="拍摄信息">
-              <dl className="property-list">
-                <Property
-                  label="相机"
-                  value={[asset.cameraMake, asset.cameraModel].filter(Boolean).join(" ") || "—"}
-                />
-                <Property label="镜头" value={asset.lensModel ?? "—"} />
-                <Property label="曝光" value={asset.exposureTime ?? "—"} />
-                <Property label="光圈" value={asset.aperture ? `f/${asset.aperture}` : "—"} />
-                <Property label="感光度" value={asset.iso?.toString() ?? "—"} />
-                <Property
-                  label="焦距"
-                  value={asset.focalLength ? `${asset.focalLength} mm` : "—"}
-                />
-              </dl>
-            </DetailSection>
+            {shootingProperties.some((property) => property.value !== null) ? (
+              <DetailSection title="拍摄信息">
+                <dl className="property-list camera-property-grid">
+                  {shootingProperties.map((property) => (
+                    <Property
+                      key={property.label}
+                      label={property.label}
+                      value={property.value ?? "—"}
+                    />
+                  ))}
+                </dl>
+              </DetailSection>
+            ) : null}
 
             <ManualMarkEditor
               asset={asset}
@@ -574,6 +590,35 @@ function Property({ label, value }: { label: string; value: string }) {
       <dd title={value}>{value}</dd>
     </div>
   );
+}
+
+function formatCaptureNumber(value: number) {
+  return Number(value.toFixed(3)).toString();
+}
+
+function formatShutterSpeed(value: string | null) {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+
+  const raw = trimmed.replace(/\s*(?:s|sec|secs|second|seconds)\.?$/i, "").trim();
+  const fraction = raw.match(/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+  if (fraction) {
+    const numerator = Number(fraction[1]);
+    const denominator = Number(fraction[2]);
+    if (Number.isFinite(numerator) && Number.isFinite(denominator) && denominator > 0) {
+      return `${formatCaptureNumber(numerator)}/${formatCaptureNumber(denominator)} s`;
+    }
+  }
+
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) return trimmed;
+  if (seconds < 1) {
+    const denominator = Math.round(1 / seconds);
+    if (denominator > 1 && Math.abs(seconds - 1 / denominator) / seconds < 0.01) {
+      return `1/${denominator} s`;
+    }
+  }
+  return `${Number(seconds.toPrecision(3))} s`;
 }
 
 function Metric({ label, value }: { label: string; value: string }) {

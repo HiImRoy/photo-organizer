@@ -2,17 +2,25 @@ import { describe, expect, it } from "vitest";
 
 import {
   auxiliaryTagOptions,
+  canonicalSubjectFilterValue,
   canonicalClassificationValue,
   classificationSourceLabel,
   classificationValueLabel,
   COLOR_OPTIONS,
   primaryCategoryOptions,
+  SUBJECT_UNKNOWN_FILTER_ID,
+  subjectFilterOptions,
   TONE_OPTIONS,
 } from "./classificationLabels";
 
 describe("classification display labels", () => {
   it("uses Chinese labels for stored classification ids", () => {
     expect(classificationValueLabel("landscape", "primary")).toBe("风光");
+    expect(classificationValueLabel("cat", "tag")).toBe("猫");
+    expect(classificationValueLabel("dog", "tag")).toBe("狗");
+    expect(classificationValueLabel("bicycle", "tag")).toBe("自行车");
+    expect(classificationValueLabel("potted_plant", "tag")).toBe("花盆植物");
+    expect(classificationValueLabel(SUBJECT_UNKNOWN_FILTER_ID, "tag")).toBe("未知");
     expect(classificationValueLabel("mid_tone", "tone")).toBe("中调");
     expect(classificationValueLabel("neutral", "color")).toBe("中性色");
     expect(classificationValueLabel("medium", "saturation")).toBe("中饱和");
@@ -45,6 +53,22 @@ describe("classification display labels", () => {
     expect(classificationValueLabel("not-a-real-label", "primary", catalog)).toBe("未分类");
   });
 
+  it("merges detailed plant tags only in the subject filter and keeps unknown last", () => {
+    const options = subjectFilterOptions([]);
+    expect(options.filter((option) => option.value === "plant")).toEqual([
+      { value: "plant", label: "植物" },
+    ]);
+    expect(options.some((option) => option.value === "potted_plant")).toBe(false);
+    expect(options.at(-1)).toEqual({ value: SUBJECT_UNKNOWN_FILTER_ID, label: "未知" });
+    expect(canonicalSubjectFilterValue("potted_plant")).toBe("plant");
+    expect(canonicalSubjectFilterValue(SUBJECT_UNKNOWN_FILTER_ID)).toBe(SUBJECT_UNKNOWN_FILTER_ID);
+    // 花盆植物 is a retired 10-tag id: readable, but never offered as a choice.
+    expect(auxiliaryTagOptions([])).not.toContainEqual({
+      value: "potted_plant",
+      label: "花盆植物",
+    });
+  });
+
   it("exposes selectable Chinese options instead of free text values", () => {
     expect(primaryCategoryOptions([])).toEqual([
       { value: "photo_portrait", label: "人像" },
@@ -74,9 +98,24 @@ describe("classification display labels", () => {
     expect(auxiliaryTagOptions([])).not.toContainEqual({ value: "mountain", label: "山" });
     expect(auxiliaryTagOptions([])).toContainEqual({ value: "single_person", label: "单人" });
     expect(auxiliaryTagOptions([])).toContainEqual({ value: "multiple_people", label: "多人" });
-    expect(auxiliaryTagOptions([])).toContainEqual({ value: "vehicle", label: "车辆" });
-    expect(auxiliaryTagOptions([])).toContainEqual({ value: "food", label: "食物" });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "cat", label: "猫" });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "dog", label: "狗" });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "bird", label: "鸟" });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "other_animal", label: "其他动物" });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "car", label: "汽车" });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "bicycle", label: "自行车" });
+    expect(auxiliaryTagOptions([])).toContainEqual({
+      value: "other_vehicle",
+      label: "其他交通工具",
+    });
+    expect(auxiliaryTagOptions([])).toContainEqual({ value: "food", label: "美食" });
     expect(auxiliaryTagOptions([])).toContainEqual({ value: "plant", label: "植物" });
+    expect(auxiliaryTagOptions([])).not.toContainEqual({
+      value: "potted_plant",
+      label: "花盆植物",
+    });
+    expect(auxiliaryTagOptions([])).not.toContainEqual({ value: "animal", label: "动物" });
+    expect(auxiliaryTagOptions([])).not.toContainEqual({ value: "vehicle", label: "车辆" });
     expect(auxiliaryTagOptions([])).not.toContainEqual({ value: "scenery", label: "风景" });
     expect(auxiliaryTagOptions([])).not.toContainEqual({ value: "person", label: "人物" });
     expect(auxiliaryTagOptions([])).not.toContainEqual({ value: "portrait", label: "人像" });
@@ -89,8 +128,11 @@ describe("classification display labels", () => {
     expect(classificationValueLabel("mountain", "tag")).toBe("山");
     expect(classificationValueLabel("still_life", "tag")).toBe("静物");
     expect(classificationValueLabel("person", "tag")).toBe("单人");
-    expect(classificationValueLabel("pet", "tag")).toBe("动物");
-    expect(classificationValueLabel("food", "tag")).toBe("食物");
+    expect(classificationValueLabel("pet", "tag")).toBe("其他动物");
+    expect(classificationValueLabel("animal", "tag")).toBe("动物");
+    expect(classificationValueLabel("vehicle", "tag")).toBe("车辆");
+    expect(classificationValueLabel("potted_plant", "tag")).toBe("花盆植物");
+    expect(classificationValueLabel("food", "tag")).toBe("美食");
     expect(classificationValueLabel("unknown", "primary")).toBe("未分类（历史标签）");
     expect(classificationValueLabel("photo_documentary", "primary")).toBe("纪实（历史标签）");
     expect(classificationValueLabel("photo_street", "primary")).toBe("街拍");
@@ -196,9 +238,14 @@ describe("classification display labels", () => {
     expect(auxiliaryTagOptions(catalog, ["vehicle", "pet", "scenery"])).toEqual([
       { value: "single_person", label: "单人" },
       { value: "multiple_people", label: "多人" },
-      { value: "animal", label: "动物" },
-      { value: "vehicle", label: "车辆" },
-      { value: "food", label: "食物" },
+      { value: "cat", label: "猫" },
+      { value: "dog", label: "狗" },
+      { value: "bird", label: "鸟" },
+      { value: "other_animal", label: "其他动物" },
+      { value: "car", label: "汽车" },
+      { value: "bicycle", label: "自行车" },
+      { value: "other_vehicle", label: "其他交通工具" },
+      { value: "food", label: "美食" },
       { value: "plant", label: "植物" },
     ]);
   });

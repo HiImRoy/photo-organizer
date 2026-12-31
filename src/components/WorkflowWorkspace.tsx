@@ -42,6 +42,7 @@ import {
   type SimilarityClusterResponse,
   type WorkflowAsset,
 } from "../types";
+import { filterContextDuplicateGroups } from "../assetContextMenu";
 import { ArrowUpIcon, CheckIcon, CloseIcon, SearchIcon } from "./Icons";
 import { RatingStars } from "./RatingStars";
 
@@ -57,6 +58,7 @@ export type WorkflowSelectionModifiers = {
 interface WorkflowWorkspaceProps {
   libraryId: number;
   selectedAssetIds: number[];
+  contextWorkflowAssetIds?: number[];
   activeAsset: AssetListItem | null;
   scope: AssetScopeInputV1;
   scopeDescription: AssetScopeDescription;
@@ -90,6 +92,7 @@ const tabs: ReadonlyArray<{ id: WorkflowTool; label: string }> = [
 export function WorkflowWorkspace({
   libraryId,
   selectedAssetIds,
+  contextWorkflowAssetIds,
   activeAsset,
   scope,
   scopeDescription,
@@ -115,6 +118,13 @@ export function WorkflowWorkspace({
   const [busy, setBusy] = useState(initialTool === "favorites" || initialTool === "collections");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const duplicateReviewGroups = useMemo(
+    () =>
+      contextWorkflowAssetIds
+        ? filterContextDuplicateGroups(duplicates, contextWorkflowAssetIds)
+        : duplicates,
+    [contextWorkflowAssetIds, duplicates],
+  );
   const activeTab = tabs.find((item) => item.id === tab) ?? tabs[0];
   const isFloatingSearch = embedded && floatingSearch && tab === "search";
 
@@ -374,7 +384,7 @@ export function WorkflowWorkspace({
 
         {tab === "duplicates" ? (
           <DuplicatesView
-            groups={duplicates}
+            groups={duplicateReviewGroups}
             onSelect={onSelectAsset}
             onRefresh={() =>
               run(async () => {
@@ -383,7 +393,7 @@ export function WorkflowWorkspace({
             }
             onCreateReview={() =>
               run(async () => {
-                const reviewIds = duplicates.flatMap((group) =>
+                const reviewIds = duplicateReviewGroups.flatMap((group) =>
                   group.assets.slice(1).map((a) => a.id),
                 );
                 if (reviewIds.length === 0) return;

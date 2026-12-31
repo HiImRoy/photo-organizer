@@ -1,0 +1,41 @@
+/* Scroll-scrubber bubble: pops to the left of the gallery scrollbar while the
+   grid scrolls and mirrors the first visible thumbnail's sort/filter context
+   (the same line drawn at the card's bottom-left). Positioned by
+   GridScrollHint.js relative to .grid-workspace-shell. */
+.photo-app .grid-workspace-shell {
+  position: relative;
+}
+
+.photo-app .grid-scroll-hint {
+  position: absolute;
+  z-index: 30;
+  max-width: 220px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-visible);
+  border-radius: 8px;
+  background: rgba(28, 32, 38, 0.92);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transform: translateY(-50%) translateX(4px);
+  pointer-events: none;
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+.photo-app .grid-scroll-hint.is-visible {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+
+.photo-app.theme-light .grid-scroll-hint {
+  border-color: rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text-high);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}

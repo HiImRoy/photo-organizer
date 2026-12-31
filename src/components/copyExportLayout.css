@@ -1,0 +1,619 @@
+.photo-app .organization-workspace.copy-export-workspace {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+  background: var(--canvas) !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace > .organization-safety-banner {
+  min-height: 48px;
+  padding: 7px clamp(12px, 1.5vw, 20px);
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--panel) !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-title-group {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-title-group h1 {
+  margin: 0;
+  color: var(--text-high);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0;
+  line-height: 1.25;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+  padding: clamp(9px, 1vw, 14px);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-content
+  > .organization-message {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-content
+  > .organization-message.is-error {
+  border-color: color-mix(in srgb, var(--error) 35%, var(--line-subtle));
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-columns.copy-export-columns {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(260px, 0.78fr) minmax(0, 1.22fr);
+  gap: var(--workspace-panel-gap, 10px);
+  overflow: hidden;
+  padding: 0;
+  background: transparent !important;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-controls.copy-export-controls {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  padding: 0 !important;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--panel) !important;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-controls.copy-export-controls
+  > .copy-export-panel-heading,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview.copy-export-preview-panel
+  > .copy-export-panel-heading {
+  position: static;
+  display: flex;
+  min-width: 0;
+  min-height: 46px;
+  height: 46px;
+  flex: 0 0 auto;
+  align-items: center !important;
+  gap: 8px;
+  margin: 0 !important;
+  padding: 0 14px !important;
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--panel) !important;
+  backdrop-filter: none;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-controls.copy-export-controls
+  .copy-export-panel-heading
+  h2,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview.copy-export-preview-panel
+  > .copy-export-panel-heading
+  h2 {
+  margin: 0;
+  color: var(--text-high);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-controls.copy-export-controls
+  .organization-panel-heading.copy-export-panel-heading
+  > span {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-settings-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 16px;
+  scrollbar-gutter: stable;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-settings-scroll
+  .organization-advanced-options {
+  margin-bottom: 12px;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview.copy-export-preview-panel {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--panel) !important;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview.copy-export-preview-panel
+  > .copy-export-preview-heading.copy-export-panel-heading {
+  justify-content: space-between;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview.copy-export-preview-panel
+  > .copy-export-preview-heading.copy-export-panel-heading
+  > div:first-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-preview-body {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-preview-body
+  > .organization-job-panel {
+  min-width: 0;
+  margin: 0;
+  padding: 9px 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-preview-body
+  .copy-export-job-heading {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(140px, 190px);
+  gap: 8px 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-list-region {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 14px 12px;
+  scrollbar-gutter: stable;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-list-region
+  > .organization-mapping-heading {
+  min-height: 34px;
+  flex: 0 0 auto;
+  gap: 10px;
+  padding: 8px 0 6px;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-list-region
+  > .organization-mapping-heading
+  > span:first-child {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-list-region
+  .copy-export-time-stats {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-list {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 0 auto;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .organization-mapping-row {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(138px, 1.02fr) minmax(180px, 1.5fr) minmax(64px, 0.42fr);
+  align-items: start;
+  gap: 12px;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .organization-mapping-row.is-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-items: center;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  color: var(--text-muted);
+  background: var(--panel);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .organization-mapping-row
+  > :last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .copy-export-file-size {
+  color: var(--text-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-file-list
+  .copy-export-target-relative-path {
+  overflow-wrap: anywhere;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-list-region
+  > .organization-empty {
+  min-height: 200px;
+  flex: 1 1 auto;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer {
+  display: grid;
+  min-width: 0;
+  min-height: 72px;
+  grid-template-columns: minmax(200px, 0.9fr) minmax(120px, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 9px clamp(12px, 1.5vw, 20px);
+  border-top: 1px solid var(--line-subtle);
+  background: var(--panel);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-indicator {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-status.is-blocked
+  .copy-export-footer-indicator {
+  background: var(--error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 14%, transparent);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-status-copy {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-status-copy strong {
+  overflow: hidden;
+  color: var(--text-high);
+  font-size: 11px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-status-copy span {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-destination {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 10px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--control-group-gap, 8px);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-actions > button,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-task-actions
+  .copy-export-operation-actions
+  > button {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--control-height-compact, 32px);
+  height: var(--control-height-compact, 32px);
+  padding: 0 12px;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: var(--control-radius);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-actions > .tool-button,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-task-actions
+  .copy-export-operation-actions
+  > .tool-button {
+  color: var(--text-normal);
+  border-color: var(--line-visible);
+  background: transparent;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-actions
+  > .tool-button:hover:not(:disabled),
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-task-actions
+  .copy-export-operation-actions
+  > .tool-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--panel-inset);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-actions
+  > .primary-action,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-task-actions
+  .copy-export-operation-actions
+  > .primary-action {
+  color: var(--on-accent);
+  border-color: transparent;
+  background: var(--accent);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-actions
+  > :is(button, .copy-export-footer-task-actions):focus-visible,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-task-actions
+  .copy-export-operation-actions
+  > button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-footer-task-actions,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .copy-export-footer-task-actions
+  .copy-export-operation-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--control-group-gap, 8px);
+}
+
+@media (max-width: 1000px) {
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .organization-columns.copy-export-columns {
+    grid-template-columns: minmax(236px, 0.72fr) minmax(0, 1.28fr);
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-file-list
+    .organization-mapping-row {
+    grid-template-columns: minmax(118px, 0.95fr) minmax(150px, 1.4fr) minmax(58px, 0.4fr);
+    gap: 8px;
+    padding-inline: 6px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-footer {
+    grid-template-columns: minmax(180px, 0.9fr) minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-footer-destination {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .photo-app .organization-workspace.copy-export-workspace {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .organization-columns.copy-export-columns {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    padding-bottom: 1px;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .organization-controls.copy-export-controls {
+    min-height: 260px;
+    flex: 0 0 46vh;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .organization-preview.copy-export-preview-panel {
+    min-height: 430px;
+    flex: 0 0 62vh;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .organization-preview.copy-export-preview-panel
+    > .copy-export-preview-heading.copy-export-panel-heading {
+    align-items: center !important;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-job-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-file-list
+    .organization-mapping-row {
+    grid-template-columns: minmax(100px, 0.9fr) minmax(120px, 1.3fr) minmax(54px, 0.42fr);
+    gap: 6px;
+    padding-inline: 4px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-footer {
+    min-height: 66px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-inline: 10px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-footer-actions {
+    gap: 6px;
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .copy-export-footer-actions > button,
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-footer-task-actions
+    .copy-export-operation-actions
+    > button {
+    padding-inline: 8px;
+    font-size: 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-file-list
+    .organization-mapping-row {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: 6px;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-file-list
+    .organization-mapping-row
+    > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .photo-app
+    .organization-workspace.copy-export-workspace
+    .copy-export-file-list
+    .organization-mapping-row
+    > :last-child {
+    grid-column: 2;
+  }
+}

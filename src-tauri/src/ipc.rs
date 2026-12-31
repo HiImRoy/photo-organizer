@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,12 +11,15 @@ use parking_lot::{Mutex, RwLock};
 use tauri::{Emitter, State};
 
 use crate::classification::registry_descriptors;
+use crate::copy_export_service::CopyExportNamePreview;
 use crate::db::{LibrarySourceRoot, Repository};
 use crate::error::{AppError, AppResult};
+use crate::local_maintenance::{self, LocalMaintenancePlan};
 use crate::models::{
     AssetDetail, AssetFilter, AssetGridItem, AssetGroupBy, AssetGroupPage, AssetNeighborDirection,
-    AssetPage, AssetQuery, AssetSortField, CancelScanResponse, CopyExportRules, FolderSummary,
-    LibrarySummary, OrganizationIssue, OrganizationPlan, OrganizationPlanRecord,
+    AssetPage, AssetQuery, AssetSortField, BatchRatingChange, CancelScanResponse,
+    CaptureMetadataField, CaptureMetadataOption, CopyExportNamePreset, CopyExportRules,
+    FolderSummary, LibrarySummary, OrganizationIssue, OrganizationPlan, OrganizationPlanRecord,
     OrganizationPlanRequest, OrganizationPlanScopeV2, OrganizationPlanSummaryV2,
     OrganizationPlanV2, OrganizationTargetV2, RecentOrganizationPlanV2, ScanProgress,
     SemanticGroupSummary, SemanticProgress, SemanticTaskResponse, SortDirection, StartScanResponse,
@@ -49,9 +53,12 @@ pub struct AppState {
     pub repository: Repository,
     pub copy_export_service: crate::copy_export_service::CopyExportService,
     pub paths: AppPaths,
+    pub photo_sessions: Arc<crate::photo_session::PhotoSessionStore>,
     pub tasks: Arc<TaskRegistry>,
     pub source_scans: Arc<SourceScanRegistry>,
     pub semantic_tasks: Arc<SemanticTaskRegistry>,
+    // Serializes relinking with the start of scans, analysis and export runners.
+    relink_gate: Arc<RwLock<()>>,
     pub semantic: Arc<RwLock<Arc<dyn SemanticClassifier>>>,
     pub subject: Arc<RwLock<Arc<dyn SubjectClassifier>>>,
     semantic_status: Arc<RwLock<SemanticRuntimeStatus>>,
@@ -59,7 +66,94 @@ pub struct AppState {
     semantic_preparation: Arc<Mutex<()>>,
     subject_preparation: Arc<Mutex<()>>,
     startup_preparation_started: AtomicBool,
+    catalog_readiness: Arc<crate::db::CatalogReadiness>,
     pub gpu_provider: Arc<RwLock<Option<crate::gpu::GpuProviderStatus>>>,
+}
+
+#[tauri::command]
+pub async fn get_catalog_id(state: State<'_, AppState>) -> Result<String, String> {
+    let repository = state.repository.clone();
+    repository_blocking("catalog identity", move || repository.catalog_id()).await
+}
+
+#[tauri::command]
+pub async fn open_photo_session(
+    catalog_id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::photo_session::SessionOpen, String> {
+    let repository = state.repository.clone();
+    let sessions = state.photo_sessions.clone();
+    repository_blocking("open photo session", move || {
+        if repository.catalog_id()? != catalog_id {
+            return Err(AppError::InvalidArgument("catalog identity changed".into()));
+        }
+        sessions.open(&catalog_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_photo_session(
+    catalog_id: String,
+    writer_token: String,
+    revision: u64,
+    session: serde_json::Value,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let repository = state.repository.clone();
+    let sessions = state.photo_sessions.clone();
+    repository_blocking("save photo session", move || {
+        if repository.catalog_id()? != catalog_id {
+            return Err(AppError::InvalidArgument("catalog identity changed".into()));
+        }
+        sessions.save(&catalog_id, &writer_token, revision, session)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_local_backup(
+    parent_path: String,
+    state: State<'_, AppState>,
+) -> Result<LocalMaintenancePlan, String> {
+    let repository = state.repository.clone();
+    let paths = state.paths.clone();
+    repository_blocking("backup preview", move || {
+        local_maintenance::preview_backup(&repository, &paths, Path::new(&parent_path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn preview_local_restore(
+    backup_path: String,
+    parent_path: String,
+    state: State<'_, AppState>,
+) -> Result<LocalMaintenancePlan, String> {
+    let repository = state.repository.clone();
+    let paths = state.paths.clone();
+    repository_blocking("restore preview", move || {
+        local_maintenance::preview_restore(
+            &repository,
+            &paths,
+            Path::new(&backup_path),
+            Path::new(&parent_path),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn execute_local_maintenance(
+    plan: LocalMaintenancePlan,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let repository = state.repository.clone();
+    let paths = state.paths.clone();
+    repository_blocking("local maintenance", move || {
+        local_maintenance::execute(&repository, &paths, &plan)
+    })
+    .await
 }
 
 impl AppState {
@@ -72,16 +166,22 @@ impl AppState {
         let semantic_status = semantic_loading_status(semantic.status());
         let subject_status = subject_loading_status(subject.status());
         let model_preparation = Arc::new(Mutex::new(()));
+        let catalog_readiness = repository.startup_readiness();
         let copy_export_service =
             crate::copy_export_service::CopyExportService::new(repository.clone())
                 .expect("the catalog database path must have a parent directory");
+        let photo_sessions = Arc::new(crate::photo_session::PhotoSessionStore::new(
+            paths.data_dir.clone(),
+        ));
         Self {
             repository,
             copy_export_service,
             paths,
+            photo_sessions,
             tasks: Arc::new(TaskRegistry::default()),
             source_scans: Arc::new(SourceScanRegistry::default()),
             semantic_tasks: Arc::new(SemanticTaskRegistry::default()),
+            relink_gate: Arc::new(RwLock::new(())),
             semantic: Arc::new(RwLock::new(semantic)),
             subject: Arc::new(RwLock::new(subject)),
             semantic_status: Arc::new(RwLock::new(semantic_status)),
@@ -89,6 +189,7 @@ impl AppState {
             semantic_preparation: model_preparation.clone(),
             subject_preparation: model_preparation,
             startup_preparation_started: AtomicBool::new(false),
+            catalog_readiness,
             gpu_provider: Arc::new(RwLock::new(None)),
         }
     }
@@ -97,6 +198,12 @@ impl AppState {
         !self
             .startup_preparation_started
             .swap(true, Ordering::AcqRel)
+    }
+
+    fn try_start_catalog_work(&self) -> Result<parking_lot::RwLockReadGuard<'_, ()>, String> {
+        self.relink_gate
+            .try_read()
+            .ok_or_else(|| "正在更新图库地址，请等待完成后重试。".into())
     }
 }
 
@@ -130,6 +237,7 @@ fn subject_error_status(
     status
 }
 
+#[cfg(test)]
 fn current_semantic_status(state: &AppState) -> SemanticRuntimeStatus {
     observe_semantic_runtime(
         &state.repository,
@@ -270,25 +378,25 @@ fn persist_semantic_backend_after_fallback(
     let fallback_metadata = default_topic_model_metadata();
     let metadata = match status.topic_model.as_ref() {
         Some(metadata)
-            if metadata.name == SIGLIP2_MODEL_NAME
-                && metadata.version == SIGLIP2_MODEL_VERSION
-                && metadata.analysis_version == SIGLIP2_ANALYSIS_VERSION =>
+            if TopicModelKind::from_model_metadata(
+                &metadata.name,
+                &metadata.version,
+                &metadata.analysis_version,
+            )
+            .is_some() =>
         {
             metadata.clone()
         }
-        Some(_) => {
-            return Err("loaded topic profile is not the bundled SigLIP 2 Base".into());
-        }
+        Some(_) => return Err("loaded topic profile is not a bundled topic model".into()),
         None => {
-            let active_is_bundled_base =
+            let active_is_bundled =
                 active_model
                     .as_ref()
                     .is_some_and(|(name, version, analysis_version, _)| {
-                        name == SIGLIP2_MODEL_NAME
-                            && version == SIGLIP2_MODEL_VERSION
-                            && analysis_version == SIGLIP2_ANALYSIS_VERSION
+                        TopicModelKind::from_model_metadata(name, version, analysis_version)
+                            .is_some()
                     });
-            if !active_is_bundled_base {
+            if !active_is_bundled {
                 return Err("could not identify the active bundled topic model".into());
             }
             fallback_metadata
@@ -307,18 +415,25 @@ fn persist_semantic_backend_after_fallback(
         }
     }
 
-    let model_path = paths
-        .siglip2_model_dir
-        .join(crate::semantic::SIGLIP2_MODEL_FILE);
-    let tokenizer_path = paths
-        .siglip2_model_dir
-        .join(crate::semantic::SIGLIP2_TOKENIZER_FILE);
+    let kind = TopicModelKind::from_model_metadata(
+        &metadata.name,
+        &metadata.version,
+        &metadata.analysis_version,
+    )
+    .ok_or_else(|| "could not resolve the bundled topic profile".to_string())?;
+    let source_url = kind
+        .manifest()
+        .map(|manifest| manifest.source_url)
+        .unwrap_or("https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX");
+    let (model_path, tokenizer_path) =
+        crate::semantic::topic_model_registration_paths(&paths.siglip2_model_dir, kind)
+            .ok_or_else(|| "bundled topic profile has no registration paths".to_string())?;
     repository
         .register_active_semantic_model(
             &metadata,
             &model_path,
             &tokenizer_path,
-            "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX",
+            source_url,
             ExecutionBackend::Cpu,
         )
         .map_err(|error| format!("could not write active model backend: {error}"))
@@ -369,13 +484,6 @@ fn prepare_semantic_runtime(
         preparation,
         gpu_provider,
     } = context;
-    if topic_model != TopicModelKind::Siglip2Base {
-        return Err(format!(
-            "{} 尚无 bundled 模型资源；当前只打包了 SigLIP 2 Base，不会尝试从 Base 目录装载该 profile。",
-            topic_model.display_name()
-        ));
-    }
-
     let _guard = preparation.lock();
     let current = classifier_slot.read().clone();
     let current_status = current.status();
@@ -402,6 +510,45 @@ fn prepare_semantic_runtime(
     }
 
     *published_status.write() = semantic_loading_status(current_status.clone());
+    // Never fall back to another profile's directory: resolve the requested
+    // profile's own resources and fail loudly when they are not bundled.
+    let resource_error = match topic_model.manifest() {
+        Some(manifest) => {
+            let resource_dir =
+                crate::semantic::topic_model_resource_dir(&paths.siglip2_model_dir, topic_model);
+            let mut missing = Vec::new();
+            if !resource_dir.join(manifest.vision_file).is_file() {
+                missing.push(manifest.vision_file);
+            }
+            if let Some(text_file) = manifest.text_file
+                && !resource_dir.join(text_file).is_file()
+            {
+                missing.push(text_file);
+            }
+            if !resource_dir.join(manifest.tokenizer_file).is_file() {
+                missing.push(manifest.tokenizer_file);
+            }
+            (!missing.is_empty()).then(|| {
+                format!(
+                    "{} 的 bundled 模型资源缺失：{}。应用不会下载或伪造权重。",
+                    topic_model.display_name(),
+                    missing.join(", ")
+                )
+            })
+        }
+        None => Some(format!(
+            "{} 没有可用的 bundled 模型资源。",
+            topic_model.display_name()
+        )),
+    };
+    if let Some(message) = resource_error {
+        set_semantic_failure(
+            classifier_slot,
+            published_status,
+            format!("加载失败：{message}"),
+        );
+        return Err(format!("加载失败：{message}"));
+    }
     let loaded = Places365Classifier::load_with_topic_model_with_backend(
         &paths.semantic_model_dir,
         &paths.siglip2_model_dir,
@@ -493,18 +640,18 @@ fn prepare_semantic_runtime(
             .message
             .push_str(&format!(" 模型元数据未写入数据库：{error}"));
     }
-    if let Some(topic_metadata) = status.topic_model.as_ref() {
-        let model_path = paths
-            .siglip2_model_dir
-            .join(crate::semantic::SIGLIP2_MODEL_FILE);
-        let tokenizer_path = paths
-            .siglip2_model_dir
-            .join(crate::semantic::SIGLIP2_TOKENIZER_FILE);
+    if let Some(topic_metadata) = status.topic_model.as_ref()
+        && let Some(manifest) = topic_model.manifest()
+    {
+        let resource_dir =
+            crate::semantic::topic_model_resource_dir(&paths.siglip2_model_dir, topic_model);
+        let model_path = resource_dir.join(manifest.vision_file);
+        let tokenizer_path = resource_dir.join(manifest.tokenizer_file);
         if let Err(error) = repository.register_active_semantic_model(
             topic_metadata,
             &model_path,
             &tokenizer_path,
-            "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX",
+            manifest.source_url,
             status.selected_backend.unwrap_or(ExecutionBackend::Cpu),
         ) {
             log::warn!("could not persist active semantic model: {error}");
@@ -653,10 +800,12 @@ pub fn prepare_bundled_models(app: tauri::AppHandle, state: &AppState) {
 
     let paths = state.paths.clone();
     let repository = state.repository.clone();
+    let photo_sessions = state.photo_sessions.clone();
     let copy_export_service = state.copy_export_service.clone();
     let tasks = state.tasks.clone();
     let source_scans = state.source_scans.clone();
     let semantic_tasks = state.semantic_tasks.clone();
+    let relink_gate = state.relink_gate.clone();
     let semantic = state.semantic.clone();
     let subject = state.subject.clone();
     let semantic_status = state.semantic_status.clone();
@@ -664,6 +813,7 @@ pub fn prepare_bundled_models(app: tauri::AppHandle, state: &AppState) {
     let semantic_preparation = state.semantic_preparation.clone();
     let subject_preparation = state.subject_preparation.clone();
     let gpu_provider = state.gpu_provider.clone();
+    let catalog_readiness = state.catalog_readiness.clone();
     let thread_app = app.clone();
     if let Err(error) = std::thread::Builder::new()
         .name("prepare-bundled-photo-models".into())
@@ -677,7 +827,7 @@ pub fn prepare_bundled_models(app: tauri::AppHandle, state: &AppState) {
                     preparation: &semantic_preparation,
                     gpu_provider: &gpu_provider,
                 },
-                TopicModelKind::Siglip2Base,
+                crate::semantic::DEFAULT_TOPIC_MODEL,
                 requested_backend,
             );
             let semantic_state = match semantic_result {
@@ -716,9 +866,11 @@ pub fn prepare_bundled_models(app: tauri::AppHandle, state: &AppState) {
                     repository,
                     copy_export_service,
                     paths,
+                    photo_sessions,
                     tasks,
                     source_scans,
                     semantic_tasks,
+                    relink_gate,
                     semantic,
                     subject,
                     semantic_status,
@@ -726,6 +878,7 @@ pub fn prepare_bundled_models(app: tauri::AppHandle, state: &AppState) {
                     semantic_preparation,
                     subject_preparation,
                     startup_preparation_started: AtomicBool::new(true),
+                    catalog_readiness,
                     gpu_provider,
                 };
                 resume_pending_semantic_jobs(thread_app, &resume_state);
@@ -758,8 +911,17 @@ pub fn prepare_bundled_models(app: tauri::AppHandle, state: &AppState) {
 }
 
 #[tauri::command]
-pub fn list_libraries(state: State<'_, AppState>) -> Result<Vec<LibrarySummary>, String> {
-    state.repository.list_libraries().map_err(ipc_error)
+pub async fn wait_for_catalog_ready(state: State<'_, AppState>) -> Result<(), String> {
+    let readiness = state.catalog_readiness.clone();
+    tauri::async_runtime::spawn_blocking(move || readiness.wait_until_ready())
+        .await
+        .map_err(|error| format!("catalog startup wait task failed: {error}"))?
+}
+
+#[tauri::command]
+pub async fn list_libraries(state: State<'_, AppState>) -> Result<Vec<LibrarySummary>, String> {
+    let repository = state.repository.clone();
+    repository_blocking("library list", move || repository.list_libraries()).await
 }
 
 #[tauri::command]
@@ -803,6 +965,45 @@ pub async fn query_assets(
 }
 
 #[tauri::command]
+pub async fn query_matching_asset_ids(
+    query: AssetQuery,
+    state: State<'_, AppState>,
+) -> Result<Vec<i64>, String> {
+    let repository = state.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || repository.query_matching_asset_ids(&query))
+        .await
+        .map_err(|error| format!("matching asset IDs query task failed: {error}"))?
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn query_subject_counts(
+    query: AssetQuery,
+    state: State<'_, AppState>,
+) -> Result<Vec<SemanticGroupSummary>, String> {
+    let repository = state.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || repository.query_subject_counts(&query))
+        .await
+        .map_err(|error| format!("subject count query task failed: {error}"))?
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn query_capture_metadata_options(
+    query: AssetQuery,
+    field: CaptureMetadataField,
+    state: State<'_, AppState>,
+) -> Result<Vec<CaptureMetadataOption>, String> {
+    let repository = state.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        repository.query_capture_metadata_options(&query, field)
+    })
+    .await
+    .map_err(|error| format!("capture metadata option query task failed: {error}"))?
+    .map_err(ipc_error)
+}
+
+#[tauri::command]
 pub async fn query_asset_membership(
     query: AssetQuery,
     asset_id: i64,
@@ -815,6 +1016,19 @@ pub async fn query_asset_membership(
     .await
     .map_err(|error| format!("asset membership query task failed: {error}"))?
     .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn query_asset_position(
+    query: AssetQuery,
+    asset_id: i64,
+    state: State<'_, AppState>,
+) -> Result<Option<i64>, String> {
+    let repository = state.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || repository.query_asset_position(&query, asset_id))
+        .await
+        .map_err(|error| format!("asset position query task failed: {error}"))?
+        .map_err(ipc_error)
 }
 
 #[tauri::command]
@@ -874,11 +1088,15 @@ pub fn get_classification_registry() -> Vec<crate::classification::Classificatio
 }
 
 #[tauri::command]
-pub fn get_asset_detail(asset_id: i64, state: State<'_, AppState>) -> Result<AssetDetail, String> {
-    state
-        .repository
-        .get_asset_detail(asset_id)
-        .map_err(ipc_error)
+pub async fn get_asset_detail(
+    asset_id: i64,
+    state: State<'_, AppState>,
+) -> Result<AssetDetail, String> {
+    let repository = state.repository.clone();
+    repository_blocking("asset details", move || {
+        repository.get_asset_detail(asset_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -891,6 +1109,19 @@ pub fn update_classification_override(
     state
         .repository
         .update_classification_override(asset_id, &field, value)
+        .map_err(ipc_error)
+}
+
+#[tauri::command]
+pub async fn apply_batch_rating(
+    asset_ids: Vec<i64>,
+    change: BatchRatingChange,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let repository = state.repository.clone();
+    tauri::async_runtime::spawn_blocking(move || repository.apply_batch_rating(&asset_ids, change))
+        .await
+        .map_err(|error| format!("batch rating task failed: {error}"))?
         .map_err(ipc_error)
 }
 
@@ -980,6 +1211,111 @@ pub fn assign_asset_to_library(
         .map_err(ipc_error)
 }
 
+/// Progress for one relink invocation, delivered through its own channel.
+#[derive(Clone, serde::Serialize)]
+pub struct LibraryRelinkProgress {
+    verified: usize,
+    total: usize,
+}
+
+/// Relink only catalog paths. Hash verification runs off the UI thread while
+/// the old and new source trees are reserved.
+#[tauri::command]
+pub async fn relink_library(
+    library_id: i64,
+    source_path: String,
+    expected_source_path: String,
+    progress: tauri::ipc::Channel<LibraryRelinkProgress>,
+    state: State<'_, AppState>,
+) -> Result<LibrarySummary, String> {
+    let repository = state.repository.clone();
+    let paths = state.paths.clone();
+    let scans = state.source_scans.clone();
+    let gate = state.relink_gate.clone();
+    let exports = state.copy_export_service.clone();
+    tauri::async_runtime::spawn_blocking(move || -> AppResult<LibrarySummary> {
+        let _gate = gate.try_write().ok_or_else(|| {
+            AppError::user_facing(
+                "library_relink_busy",
+                "暂时无法更新图库地址",
+                "图库正在执行其他操作。",
+                "请等待操作结束后重试。",
+            )
+        })?;
+        let old = repository.library_source_root(library_id)?.ok_or_else(|| {
+            AppError::user_facing(
+                "library_relink_missing",
+                "图库不存在",
+                "所选图库已被移除。",
+                "请刷新图库列表。",
+            )
+        })?;
+        if crate::source_identity::identity_key(Path::new(&expected_source_path))
+            != old.identity_key
+        {
+            return Err(AppError::user_facing(
+                "library_relink_changed",
+                "图库地址已变化",
+                "确认时的图库地址与当前记录不同。",
+                "请刷新图库列表后重新选择。",
+            ));
+        }
+        let new = validate_scan_root_with_app_data(Path::new(&source_path), &paths.data_dir)?;
+        if crate::source_identity::paths_overlap(&old.identity_key, &new.identity_key) {
+            return Err(AppError::user_facing(
+                "library_relink_overlap",
+                "请选择新的图库目录",
+                "新旧目录相同或互相包含。",
+                "请选择移动后的独立目录。",
+            ));
+        }
+        let _old_guard = scans
+            .try_acquire(&old.identity_key, "更新图库地址")
+            .map_err(|message| {
+                AppError::user_facing(
+                    "library_relink_busy",
+                    "图库正在使用",
+                    message,
+                    "请等待操作结束后重试。",
+                )
+            })?;
+        let _new_guard = scans
+            .try_acquire(&new.identity_key, "更新图库地址")
+            .map_err(|message| {
+                AppError::user_facing(
+                    "library_relink_busy",
+                    "目标目录正在使用",
+                    message,
+                    "请等待操作结束后重试。",
+                )
+            })?;
+        exports.ensure_runner_idle().map_err(|_| {
+            AppError::user_facing(
+                "library_relink_export_busy",
+                "导出正在进行",
+                "更新图库地址期间无法运行导出。",
+                "请等待导出结束后重试。",
+            )
+        })?;
+        repository.relink_library(
+            library_id,
+            &old.source_path,
+            &new.source_path,
+            |verified, total| {
+                let _ = progress.send(LibraryRelinkProgress { verified, total });
+            },
+        )?;
+        repository
+            .list_libraries()?
+            .into_iter()
+            .find(|library| library.id == library_id)
+            .ok_or_else(|| AppError::NotFound(format!("图库 {library_id}")))
+    })
+    .await
+    .map_err(|error| format!("更新图库地址的后台任务失败：{error}"))?
+    .map_err(ipc_app_error)
+}
+
 #[tauri::command]
 pub fn start_scan(
     root_path: String,
@@ -989,13 +1325,14 @@ pub fn start_scan(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<StartScanResponse, String> {
+    let _catalog_guard = state.try_start_catalog_work()?;
     let source_identity =
         validate_scan_root_with_app_data(Path::new(&root_path), &state.paths.data_dir)
             .map_err(ipc_error)?;
     let scan_guard = state
         .source_scans
-        .try_acquire(&source_identity.identity_key)
-        .ok_or_else(|| "该图库或其嵌套图库正在扫描，请稍后重试".to_owned())?;
+        .try_acquire(&source_identity.identity_key, "扫描")
+        .map_err(ipc_error)?;
     let include_subfolder_images = include_subfolder_images.unwrap_or(true);
     let structured_roots = if include_subfolders.unwrap_or(false) && include_subfolder_images {
         let discovered =
@@ -1050,6 +1387,7 @@ pub fn rescan_library(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<StartScanResponse, String> {
+    let _catalog_guard = state.try_start_catalog_work()?;
     let source = state
         .repository
         .library_source_root(library_id)
@@ -1064,8 +1402,8 @@ pub fn rescan_library(
         .map_err(ipc_error)?;
     let scan_guard = state
         .source_scans
-        .try_acquire(&source_identity.identity_key)
-        .ok_or_else(|| "该图库或其嵌套图库正在扫描，请稍后重试".to_owned())?;
+        .try_acquire(&source_identity.identity_key, "扫描")
+        .map_err(ipc_error)?;
     let mut structured_roots = state
         .repository
         .nested_source_roots(library_id)
@@ -1203,9 +1541,16 @@ pub fn cancel_scan(
 }
 
 #[tauri::command]
-pub fn get_thumbnail_data_url(asset_id: i64, state: State<'_, AppState>) -> Result<String, String> {
-    load_thumbnail_data_url(&state.repository, &state.paths.thumbnail_dir, asset_id)
-        .map_err(ipc_error)
+pub async fn get_thumbnail_data_url(
+    asset_id: i64,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let repository = state.repository.clone();
+    let thumbnail_root = state.paths.thumbnail_dir.clone();
+    repository_blocking("thumbnail load", move || {
+        load_thumbnail_data_url(&repository, &thumbnail_root, asset_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1231,22 +1576,21 @@ pub async fn get_preview_data_url(
 
 #[tauri::command]
 pub async fn remove_library(library_id: i64, state: State<'_, AppState>) -> Result<bool, String> {
-    let _scan_guard = state
-        .repository
-        .library_source_root(library_id)
-        .map_err(ipc_error)?
-        .map(|source| {
-            state
-                .source_scans
-                .try_acquire(&source.identity_key)
-                .ok_or_else(|| "该图库或其嵌套图库正在扫描，请稍后重试".to_owned())
-        })
-        .transpose()?;
     let repository = state.repository.clone();
     let paths = state.paths.clone();
     let tasks = state.tasks.clone();
     let semantic_tasks = state.semantic_tasks.clone();
+    let scans = state.source_scans.clone();
+    let gate = state.relink_gate.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _gate = gate
+            .try_read()
+            .ok_or_else(|| "正在更新图库地址，请稍后重试。".to_owned())?;
+        let _scan_guard = repository
+            .library_source_root(library_id)
+            .map_err(ipc_error)?
+            .map(|source| scans.try_acquire(&source.identity_key, "删除"))
+            .transpose()?;
         let jobs = repository
             .active_job_ids_for_library(library_id)
             .map_err(ipc_error)?;
@@ -1266,6 +1610,38 @@ pub async fn remove_library(library_id: i64, state: State<'_, AppState>) -> Resu
                 remove_cache_file_if_safe(&paths.data_dir, "thumbnails", path);
             }
             remove_preview_cache_entries(&paths.data_dir, &result.removed_preview_asset_ids);
+            // Person-crop files never get a database row, so the removal above
+            // cannot see them. Sweep every cache file that no live asset still
+            // owns, then drop history that can no longer be replayed.
+            match repository.referenced_thumbnail_cache_paths() {
+                Ok(referenced) => {
+                    let removed = sweep_orphan_thumbnail_files(&paths.data_dir, &referenced);
+                    if removed > 0 {
+                        log::info!("removed {removed} orphaned thumbnail cache files");
+                    }
+                }
+                Err(error) => log::warn!("could not read referenced thumbnails: {error}"),
+            }
+            match repository.prune_organization_history(ORGANIZATION_HISTORY_PLAN_RETENTION) {
+                Ok(pruned) => {
+                    if pruned > 0 {
+                        log::info!("pruned {pruned} unusable organization plans");
+                    }
+                }
+                Err(error) => log::warn!("could not prune organization history: {error}"),
+            }
+            match repository.reclaim_unused_space() {
+                Ok(report) => {
+                    if report.freed_bytes > 0 {
+                        log::info!(
+                            "reclaimed {} bytes of catalog space (vacuumed={})",
+                            report.freed_bytes,
+                            report.vacuumed
+                        );
+                    }
+                }
+                Err(error) => log::warn!("could not reclaim catalog space: {error}"),
+            }
         }
         Ok(result.removed)
     })
@@ -1274,39 +1650,73 @@ pub async fn remove_library(library_id: i64, state: State<'_, AppState>) -> Resu
 }
 
 #[tauri::command]
-pub fn open_library_in_explorer(library_id: i64, state: State<'_, AppState>) -> Result<(), String> {
-    let source = state
-        .repository
-        .library_source_root(library_id)
-        .map_err(ipc_error)?
-        .ok_or_else(|| format!("library {library_id} does not exist"))?;
-    let root_path = validate_scan_root_with_app_data(&source.source_path, &state.paths.data_dir)
-        .map_err(ipc_error)?
-        .source_path;
-    std::process::Command::new("explorer.exe")
-        .arg(&root_path)
-        .spawn()
-        .map(|_| ())
-        .map_err(ipc_error)
+pub async fn open_library_in_explorer(
+    library_id: i64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let repository = state.repository.clone();
+    let data_dir = state.paths.data_dir.clone();
+    repository_blocking("open library in Explorer", move || {
+        let source = repository
+            .library_source_root(library_id)?
+            .ok_or_else(|| AppError::NotFound(format!("library {library_id}")))?;
+        let root_path =
+            validate_scan_root_with_app_data(&source.source_path, &data_dir)?.source_path;
+        std::process::Command::new("explorer.exe")
+            .arg(root_path)
+            .spawn()?;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_semantic_status(state: State<'_, AppState>) -> Result<SemanticRuntimeStatus, String> {
-    Ok(current_semantic_status(&state))
+pub async fn get_semantic_status(
+    state: State<'_, AppState>,
+) -> Result<SemanticRuntimeStatus, String> {
+    let repository = state.repository.clone();
+    let paths = state.paths.clone();
+    let semantic = state.semantic.clone();
+    let semantic_status = state.semantic_status.clone();
+    let gpu_provider = state.gpu_provider.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        observe_semantic_runtime(
+            &repository,
+            &paths,
+            &semantic,
+            &semantic_status,
+            &gpu_provider,
+        )
+        .0
+    })
+    .await
+    .map_err(|error| format!("semantic status task failed: {error}"))
 }
 
 #[tauri::command]
-pub fn get_gpu_capabilities(state: State<'_, AppState>) -> crate::gpu::GpuCapabilities {
-    let mut capabilities =
-        crate::gpu::detect_gpu_capabilities_with_runtime(&state.paths.onnx_runtime_path);
-    if capabilities.dedicated_gpu_available {
-        if let Some(cached) = state.gpu_provider.read().clone() {
-            capabilities.directml = cached;
+pub async fn get_gpu_capabilities(
+    state: State<'_, AppState>,
+) -> Result<crate::gpu::GpuCapabilities, String> {
+    let runtime_path = state.paths.onnx_runtime_path.clone();
+    let gpu_provider = state.gpu_provider.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cached_provider = { gpu_provider.read().clone() };
+        let mut capabilities = if cached_provider.is_some() {
+            crate::gpu::detect_gpu_capabilities()
         } else {
-            *state.gpu_provider.write() = Some(capabilities.directml.clone());
+            crate::gpu::detect_gpu_capabilities_with_runtime(&runtime_path)
+        };
+        if capabilities.dedicated_gpu_available {
+            let mut published_provider = gpu_provider.write();
+            let provider = published_provider
+                .get_or_insert_with(|| capabilities.directml.clone())
+                .clone();
+            capabilities.directml = provider;
         }
-    }
-    capabilities
+        capabilities
+    })
+    .await
+    .map_err(|error| format!("GPU capability probe task failed: {error}"))
 }
 
 #[tauri::command]
@@ -1386,6 +1796,17 @@ where
         .map_err(|error| format!("{model_kind} model preparation task failed: {error}"))?
 }
 
+async fn repository_blocking<T, F>(operation_name: &'static str, operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> AppResult<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|error| format!("{operation_name} task failed: {error}"))?
+        .map_err(ipc_error)
+}
+
 #[tauri::command]
 pub fn clear_subject_data(state: State<'_, AppState>) -> Result<u64, String> {
     state.repository.clear_subject_data().map_err(ipc_error)
@@ -1397,36 +1818,41 @@ pub fn get_semantic_catalog() -> Vec<SemanticLabelDescriptor> {
 }
 
 #[tauri::command]
-pub fn list_library_folders(
+pub async fn list_library_folders(
     library_id: i64,
     state: State<'_, AppState>,
 ) -> Result<Vec<FolderSummary>, String> {
-    state
-        .repository
-        .list_library_folders(library_id)
-        .map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("library folder list", move || {
+        repository.list_library_folders(library_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_semantic_groups(
+pub async fn list_semantic_groups(
     library_id: i64,
     state: State<'_, AppState>,
 ) -> Result<Vec<SemanticGroupSummary>, String> {
-    state
-        .repository
-        .list_semantic_groups(library_id)
-        .map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("semantic group list", move || {
+        repository.list_semantic_groups(library_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_semantic_progress(
+pub async fn get_semantic_progress(
     library_id: i64,
     state: State<'_, AppState>,
 ) -> Result<Option<SemanticProgress>, String> {
-    state
-        .repository
-        .latest_semantic_progress(library_id)
-        .map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("semantic progress", move || {
+        Ok(repository
+            .latest_semantic_progress(library_id)?
+            .map(crate::semantic_tasks::with_runtime_metrics))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1455,6 +1881,7 @@ pub fn start_semantic_analysis_selected(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<StartSemanticResponse, String> {
+    let _catalog_guard = state.try_start_catalog_work()?;
     if asset_ids.is_empty() {
         return Err("请先选择至少一张图片。".into());
     }
@@ -1532,6 +1959,7 @@ pub fn resume_semantic_analysis(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<SemanticTaskResponse, String> {
+    let _catalog_guard = state.try_start_catalog_work()?;
     if let Some(control) = state.semantic_tasks.control(&job_id) {
         let accepted = control
             .with_job_lock(|job| -> AppResult<bool> {
@@ -1713,8 +2141,35 @@ where
 {
     tauri::async_runtime::spawn_blocking(operation)
         .await
-        .map_err(|error| format!("copy export task failed: {error}"))?
-        .map_err(ipc_error)
+        .map_err(|error| {
+            AppError::user_facing(
+                "copy_export_task_failed",
+                "导出任务未能启动",
+                format!("后台任务异常结束：{error}"),
+                "请重试；若反复出现，请重启应用。",
+            )
+            .ipc_message()
+        })?
+        .map_err(ipc_app_error)
+}
+
+async fn start_copy_export_blocking<T, F>(gate: Arc<RwLock<()>>, operation: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> AppResult<T> + Send + 'static,
+{
+    copy_export_blocking(move || {
+        let _guard = gate.try_read().ok_or_else(|| {
+            AppError::user_facing(
+                "library_relink_busy",
+                "图库地址正在更新",
+                "当前无法启动导出。",
+                "请等待地址更新完成后重试。",
+            )
+        })?;
+        operation()
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1724,6 +2179,34 @@ pub async fn grant_organization_target_parent(
 ) -> Result<TargetParentGrantResponse, String> {
     let service = state.copy_export_service.clone();
     copy_export_blocking(move || service.grant(Path::new(&path))).await
+}
+
+#[tauri::command]
+pub async fn preview_copy_export_names(
+    scope: OrganizationPlanScopeV2,
+    rules: CopyExportRules,
+    limit: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<CopyExportNamePreview>, String> {
+    let service = state.copy_export_service.clone();
+    copy_export_blocking(move || service.preview_names(scope, rules, limit.unwrap_or(3))).await
+}
+
+#[tauri::command]
+pub async fn list_copy_export_name_presets(
+    state: State<'_, AppState>,
+) -> Result<Vec<CopyExportNamePreset>, String> {
+    let service = state.copy_export_service.clone();
+    copy_export_blocking(move || service.list_name_presets()).await
+}
+
+#[tauri::command]
+pub async fn save_copy_export_name_presets(
+    presets: Vec<CopyExportNamePreset>,
+    state: State<'_, AppState>,
+) -> Result<Vec<CopyExportNamePreset>, String> {
+    let service = state.copy_export_service.clone();
+    copy_export_blocking(move || service.save_name_presets(presets)).await
 }
 
 #[tauri::command]
@@ -1779,7 +2262,10 @@ pub async fn copy_export_start(
     state: State<'_, AppState>,
 ) -> Result<crate::copy_export_service::CopyExportStartResponse, String> {
     let service = state.copy_export_service.clone();
-    copy_export_blocking(move || service.start(&plan_id, &authorization_token)).await
+    start_copy_export_blocking(state.relink_gate.clone(), move || {
+        service.start(&plan_id, &authorization_token)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1836,7 +2322,10 @@ pub async fn copy_export_resume(
     state: State<'_, AppState>,
 ) -> Result<crate::copy_export_service::CopyExportStartResponse, String> {
     let service = state.copy_export_service.clone();
-    copy_export_blocking(move || service.resume(&job_id, &authorization_token)).await
+    start_copy_export_blocking(state.relink_gate.clone(), move || {
+        service.resume(&job_id, &authorization_token)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1866,23 +2355,34 @@ pub async fn copy_export_confirm_rollback(
     state: State<'_, AppState>,
 ) -> Result<crate::copy_export_service::CopyExportStartResponse, String> {
     let service = state.copy_export_service.clone();
-    copy_export_blocking(move || service.confirm_rollback(&job_id, &authorization_token)).await
+    start_copy_export_blocking(state.relink_gate.clone(), move || {
+        service.confirm_rollback(&job_id, &authorization_token)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_favorite_asset_ids(
+pub async fn list_favorite_asset_ids(
     library_id: i64,
     state: State<'_, AppState>,
 ) -> Result<Vec<i64>, String> {
-    workflow::list_favorite_asset_ids(&state.repository, library_id).map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("favorite asset list", move || {
+        workflow::list_favorite_asset_ids(&repository, library_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_favorite_assets(
+pub async fn list_favorite_assets(
     library_id: i64,
     state: State<'_, AppState>,
 ) -> Result<Vec<WorkflowAsset>, String> {
-    workflow::list_favorite_assets(&state.repository, library_id).map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("favorite asset list", move || {
+        workflow::list_favorite_assets(&repository, library_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1895,13 +2395,23 @@ pub fn set_asset_favorite(
 }
 
 #[tauri::command]
-pub fn list_collections(state: State<'_, AppState>) -> Result<Vec<CollectionSummary>, String> {
-    workflow::list_collections(&state.repository).map_err(ipc_error)
+pub async fn list_collections(
+    state: State<'_, AppState>,
+) -> Result<Vec<CollectionSummary>, String> {
+    let repository = state.repository.clone();
+    repository_blocking("collection list", move || {
+        workflow::list_collections(&repository)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_browse_nodes(state: State<'_, AppState>) -> Result<Vec<BrowseNode>, String> {
-    workflow::list_browse_nodes(&state.repository).map_err(ipc_error)
+pub async fn list_browse_nodes(state: State<'_, AppState>) -> Result<Vec<BrowseNode>, String> {
+    let repository = state.repository.clone();
+    repository_blocking("browse node list", move || {
+        workflow::list_browse_nodes(&repository)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1954,11 +2464,15 @@ pub fn delete_collection(
 }
 
 #[tauri::command]
-pub fn get_collection(
+pub async fn get_collection(
     collection_id: i64,
     state: State<'_, AppState>,
 ) -> Result<CollectionDetail, String> {
-    workflow::get_collection(&state.repository, collection_id).map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("collection details", move || {
+        workflow::get_collection(&repository, collection_id)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2008,13 +2522,16 @@ pub fn move_assets_between_collections(
 }
 
 #[tauri::command]
-pub fn list_duplicate_groups(
+pub async fn list_duplicate_groups(
     library_id: i64,
     limit: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<Vec<DuplicateGroup>, String> {
-    workflow::list_duplicate_groups(&state.repository, library_id, limit.unwrap_or(100))
-        .map_err(ipc_error)
+    let repository = state.repository.clone();
+    repository_blocking("duplicate group list", move || {
+        workflow::list_duplicate_groups(&repository, library_id, limit.unwrap_or(100))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2104,13 +2621,23 @@ pub async fn build_similarity_clusters(
 }
 
 #[tauri::command]
-pub fn get_face_feature_status(state: State<'_, AppState>) -> Result<FaceFeatureStatus, String> {
-    workflow::face_feature_status(&state.repository).map_err(ipc_error)
+pub async fn get_face_feature_status(
+    state: State<'_, AppState>,
+) -> Result<FaceFeatureStatus, String> {
+    let repository = state.repository.clone();
+    repository_blocking("face feature status", move || {
+        workflow::face_feature_status(&repository)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn clear_face_data(state: State<'_, AppState>) -> Result<FaceFeatureStatus, String> {
-    workflow::clear_face_data(&state.repository).map_err(ipc_error)
+pub async fn clear_face_data(state: State<'_, AppState>) -> Result<FaceFeatureStatus, String> {
+    let repository = state.repository.clone();
+    repository_blocking("face data cleanup", move || {
+        workflow::clear_face_data(&repository)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2189,6 +2716,8 @@ pub async fn execute_edit_rollback(
 }
 
 pub fn resume_pending_semantic_jobs(app: tauri::AppHandle, state: &AppState) {
+    // Called on the model preparation thread, so waiting here does not block UI.
+    let _catalog_guard = state.relink_gate.read();
     match state.repository.recoverable_semantic_jobs() {
         Ok(jobs) => {
             for (job_id, library_id) in jobs {
@@ -2243,6 +2772,8 @@ fn start_semantic_job(
     app: tauri::AppHandle,
     state: &AppState,
 ) -> Result<StartSemanticResponse, String> {
+    let _catalog_guard = state.try_start_catalog_work()?;
+    release_retained_gpu_memory(state, batch_size.unwrap_or(SEMANTIC_BATCH_SIZE))?;
     let classifier = state.semantic.read().clone();
     if !classifier.metadata().installed {
         return Err("本地语义模型尚未就绪，请先准备模型。".into());
@@ -2271,6 +2802,95 @@ fn start_semantic_job(
         batch_size.unwrap_or(SEMANTIC_BATCH_SIZE),
     )?;
     Ok(StartSemanticResponse { job_id })
+}
+
+/// Drop and reload the GPU sessions when DirectML still holds buffers from an
+/// earlier, larger batch.
+///
+/// Measured with `vram-probe`: committed memory never shrinks when the batch
+/// size goes down, so a process that already ran a big batch cannot run a small
+/// one - not even at batch 1. Recreating the sessions is the only way to give
+/// the memory back, and it is only worth paying for when the retained buffers
+/// are actually there.
+fn release_retained_gpu_memory(
+    state: &AppState,
+    requested_batch_size: usize,
+) -> Result<(), String> {
+    let classifier = state.semantic.read().clone();
+    if classifier.status().selected_backend != Some(ExecutionBackend::DirectMl) {
+        return Ok(());
+    }
+    let capabilities = crate::gpu::detect_gpu_capabilities();
+    let Some(adapter_index) = capabilities.selected_adapter_index else {
+        return Ok(());
+    };
+    let Some(memory) = crate::gpu::query_adapter_memory_usage(adapter_index) else {
+        return Ok(());
+    };
+    if !crate::gpu::sessions_hold_retained_memory(memory) {
+        return Ok(());
+    }
+    // Rebuilding costs a full reload of ~2.4 GiB, so it only pays off when the
+    // retained buffers actually block the batch the user asked for.
+    let affordable_now = crate::gpu::directml_batch_budget(memory);
+    let fresh_stack = crate::gpu::AdapterMemoryUsage {
+        budget_bytes: memory.budget_bytes,
+        current_usage_bytes: crate::gpu::DIRECTML_RESIDENT_STACK_BYTES,
+        available_bytes: memory
+            .budget_bytes
+            .saturating_sub(crate::gpu::DIRECTML_RESIDENT_STACK_BYTES),
+    };
+    let affordable_after_rebuild = crate::gpu::directml_batch_budget(fresh_stack);
+    let desired_batch_size = requested_batch_size.clamp(1, affordable_after_rebuild);
+    if desired_batch_size <= affordable_now {
+        return Ok(());
+    }
+
+    let topic_model = classifier
+        .status()
+        .topic_model
+        .as_ref()
+        .and_then(|model| {
+            TopicModelKind::from_model_metadata(
+                &model.name,
+                &model.version,
+                &model.analysis_version,
+            )
+        })
+        .unwrap_or(crate::semantic::DEFAULT_TOPIC_MODEL);
+    log::info!(
+        "rebuilding DirectML sessions to release {} MiB of retained batch buffers",
+        memory.current_usage_bytes / (1024 * 1024)
+    );
+
+    // Dropping the last reference to the loaded classifiers is what actually
+    // frees the DirectML allocations; the reload below then starts clean.
+    *state.semantic.write() = Arc::new(crate::semantic::UnavailableClassifier::default());
+    *state.subject.write() = Arc::new(crate::subject::UnavailableSubjectClassifier::with_message(
+        "正在重建 DirectML 会话以释放显存。",
+    ));
+
+    prepare_semantic_runtime(
+        SemanticPreparationContext {
+            paths: &state.paths,
+            repository: &state.repository,
+            classifier_slot: &state.semantic,
+            published_status: &state.semantic_status,
+            preparation: &state.semantic_preparation,
+            gpu_provider: &state.gpu_provider,
+        },
+        topic_model,
+        ExecutionBackend::DirectMl,
+    )?;
+    prepare_subject_runtime(
+        &state.paths,
+        &state.subject,
+        &state.subject_status,
+        &state.subject_preparation,
+        &state.gpu_provider,
+        ExecutionBackend::DirectMl,
+    )?;
+    Ok(())
 }
 
 fn spawn_with_app(
@@ -2464,6 +3084,68 @@ fn remove_preview_cache_entries(application_data_root: &Path, removed_asset_ids:
     }
 }
 
+/// Newest organization plan snapshots kept after a library removal.
+const ORGANIZATION_HISTORY_PLAN_RETENTION: usize = 20;
+
+/// Delete thumbnail cache files that no live asset still owns.
+///
+/// Base thumbnails are matched against `thumbnails.cache_path`. Person-crop
+/// files (`{base_stem}-person-crop-{index}-{key}-{spec}.jpg`) never get a
+/// database row, so they are resolved back to their base thumbnail: the crop is
+/// kept only while that base thumbnail is still referenced. Unknown file names
+/// are left untouched.
+fn sweep_orphan_thumbnail_files(
+    application_data_root: &Path,
+    referenced_cache_paths: &HashSet<String>,
+) -> usize {
+    let Some(directory) = private_app_cache_root(application_data_root, "thumbnails") else {
+        return 0;
+    };
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return 0;
+    };
+    let referenced_names = referenced_cache_paths
+        .iter()
+        .filter_map(|cache_path| {
+            Path::new(cache_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .collect::<HashSet<_>>();
+    let spec_suffix = format!("-{}.jpg", crate::imaging::THUMBNAIL_SPEC);
+    let mut removed = 0_usize;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if referenced_names.contains(name) {
+            continue;
+        }
+        let is_orphan = match name.split_once("-person-crop-") {
+            Some((base_stem, _)) => {
+                let base_name = format!("{base_stem}.jpg");
+                !referenced_names.contains(&base_name)
+            }
+            None => name.ends_with(&spec_suffix),
+        };
+        if !is_orphan || path.parent() != Some(directory.as_path()) {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn remove_cache_file_if_safe(application_data_root: &Path, cache_name: &str, path: &Path) {
     let Some(root) = private_app_cache_root(application_data_root, cache_name) else {
         return;
@@ -2525,12 +3207,32 @@ fn ipc_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// Structured, user-facing payload for commands whose failures must stay
+/// readable in the UI. The original English text is kept in `detail`.
+fn ipc_app_error(error: AppError) -> String {
+    error.ipc_message()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rusqlite::params;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn relink_gate_blocks_export_start_until_released() {
+        let gate = Arc::new(RwLock::new(()));
+        let relink = gate.write();
+        let rejected = tauri::async_runtime::block_on(start_copy_export_blocking(
+            gate.clone(),
+            || -> AppResult<()> { panic!("export must not start during relink") },
+        ));
+        assert!(rejected.unwrap_err().contains("图库地址正在更新"));
+        drop(relink);
+        tauri::async_runtime::block_on(start_copy_export_blocking(gate, || Ok(())))
+            .expect("export can start after relink");
+    }
 
     #[test]
     fn model_preparation_runs_off_executor_and_propagates_results() {
@@ -2583,6 +3285,52 @@ mod tests {
             join_error
                 .expect_err("worker panic must be returned as a join error")
                 .contains("semantic model preparation task failed")
+        );
+    }
+
+    #[test]
+    fn repository_ipc_work_runs_off_executor_and_propagates_errors() {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let operation = tauri::async_runtime::spawn(async move {
+            let executor_thread = std::thread::current().id();
+            repository_blocking("fixture query", move || {
+                assert_ne!(
+                    std::thread::current().id(),
+                    executor_thread,
+                    "repository IPC work must leave its async executor thread"
+                );
+                entered_tx.send(()).expect("signal blocking query entered");
+                release_rx.recv().expect("wait for blocking query release");
+                Ok::<_, AppError>("ready")
+            })
+            .await
+        });
+
+        entered_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("repository IPC work should start in a blocking worker");
+        let (heartbeat_tx, heartbeat_rx) = mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            heartbeat_tx
+                .send(())
+                .expect("signal async executor heartbeat");
+        });
+        heartbeat_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("async executor should remain responsive during repository work");
+
+        release_tx.send(()).expect("release blocking query");
+        assert_eq!(
+            tauri::async_runtime::block_on(operation).expect("repository IPC task"),
+            Ok("ready")
+        );
+        let failure = tauri::async_runtime::block_on(repository_blocking("fixture query", || {
+            Err::<(), _>(AppError::InvalidArgument("fixture failure".into()))
+        }));
+        assert_eq!(
+            failure.expect_err("operation error"),
+            "invalid argument: fixture failure"
         );
     }
 
@@ -2732,7 +3480,7 @@ mod tests {
         assert_eq!(subject_status.status, "error");
         assert!(subject_status.message.contains("主体模型"));
         assert!(semantic_error.contains("SigLIP"));
-        assert!(subject_error.contains("PicoDet"));
+        assert!(subject_error.contains("主体模型"));
     }
 
     #[test]
@@ -2791,7 +3539,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_so400m_profile_is_rejected_before_using_the_base_directory() {
+    fn missing_profile_resources_are_rejected_before_using_the_base_directory() {
         let temp = tempfile::tempdir().expect("temp dir");
         let repository = Repository::new(temp.path().join("database.sqlite3"));
         repository.initialize().expect("initialize");
@@ -2822,11 +3570,12 @@ mod tests {
             TopicModelKind::Siglip2So400m14_384,
             ExecutionBackend::Cpu,
         )
-        .expect_err("SO400M is not bundled");
+        .expect_err("SO400M resources are not bundled in this fixture");
 
         assert!(error.contains("SO400M"));
-        assert!(error.contains("不会尝试从 Base 目录"));
-        assert_eq!(current_semantic_status(&state).status, "loading");
+        assert!(error.contains("bundled 模型资源缺失"));
+        assert!(error.contains("加载失败"));
+        assert_eq!(current_semantic_status(&state).status, "error");
         assert!(
             state
                 .repository
@@ -3231,5 +3980,32 @@ mod tests {
             )
             .expect("read terminal semantic status");
         assert_eq!(status, "completed");
+    }
+
+    #[test]
+    fn sweep_orphan_thumbnail_files_removes_dead_person_crops_and_keeps_live_ones() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let data_dir = temp.path();
+        let thumbnails = data_dir.join("thumbnails");
+        std::fs::create_dir_all(&thumbnails).expect("thumbnail directory");
+
+        let live_base = thumbnails.join("live-grid-640-v1.jpg");
+        let live_crop = thumbnails.join("live-grid-640-v1-person-crop-0-cropkey-grid-640-v1.jpg");
+        let dead_base = thumbnails.join("dead-grid-640-v1.jpg");
+        let dead_crop = thumbnails.join("dead-grid-640-v1-person-crop-0-cropkey-grid-640-v1.jpg");
+        let unknown = thumbnails.join("notes.txt");
+        for path in [&live_base, &live_crop, &dead_base, &dead_crop, &unknown] {
+            std::fs::write(path, b"fixture").expect("write fixture");
+        }
+
+        let referenced = HashSet::from([live_base.to_string_lossy().into_owned()]);
+        let removed = sweep_orphan_thumbnail_files(data_dir, &referenced);
+
+        assert_eq!(removed, 2);
+        assert!(live_base.exists());
+        assert!(live_crop.exists());
+        assert!(unknown.exists());
+        assert!(!dead_base.exists());
+        assert!(!dead_crop.exists());
     }
 }

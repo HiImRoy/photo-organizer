@@ -302,6 +302,7 @@ fn favorite_query(library_id: i64) -> AssetQuery {
             ..AssetFilter::default()
         },
         sort: AssetSortField::CaptureTime,
+        sort_color: None,
         direction: SortDirection::Desc,
         page: 1,
         page_size: 500,
@@ -374,6 +375,28 @@ pub fn list_browse_nodes(repository: &Repository) -> AppResult<Vec<BrowseNode>> 
     let collections = list_collections(repository)?;
 
     let mut roots = build_collection_nodes(&collections, None);
+    // A collection whose parent row no longer exists is unreachable from the
+    // root list and would silently disappear from the sidebar, so surface it as
+    // its own root instead of hiding the user's library.
+    let known_ids = collections
+        .iter()
+        .map(|collection| collection.id)
+        .collect::<BTreeSet<_>>();
+    let orphans = collections
+        .iter()
+        .filter(|collection| {
+            collection
+                .parent_collection_id
+                .is_some_and(|parent| !known_ids.contains(&parent))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for orphan in orphans {
+        roots.push(BrowseNode::Collection {
+            children: build_collection_nodes(&collections, Some(orphan.id)),
+            collection: orphan,
+        });
+    }
     roots.extend(build_source_nodes(&libraries, None));
     Ok(roots)
 }
@@ -724,6 +747,7 @@ pub fn get_collection(repository: &Repository, collection_id: i64) -> AppResult<
             include_descendants: false,
             filter: AssetFilter::default(),
             sort: AssetSortField::CaptureTime,
+            sort_color: None,
             direction: SortDirection::Desc,
             page: 1,
             page_size: 500,
@@ -1703,7 +1727,8 @@ pub fn execute_edit_rollback(
 fn open(repository: &Repository) -> AppResult<Connection> {
     let connection = Connection::open(repository.database_path())?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.busy_timeout(Duration::from_secs(5))?;
+    // 与 db.rs 的连接保持一致：长写事务场景下 5 秒忙等待会误报 database is locked。
+    connection.busy_timeout(Duration::from_secs(30))?;
     connection.create_scalar_function(
         "path_identity_key",
         1,
@@ -3132,6 +3157,49 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].assets.len(), 2);
         assert_eq!(groups[0].reclaimable_bytes, 100);
+    }
+
+    #[test]
+    fn browse_nodes_surface_collections_whose_parent_row_is_missing() {
+        let (_temporary, repository, _library_id, _asset_id) = fixture_repository();
+        let parent = create_collection(&repository, "旅行", "").expect("parent collection");
+        let child = create_collection_under(&repository, "海边", "", Some(parent.id))
+            .expect("child collection");
+
+        {
+            let connection = open(&repository).expect("connection");
+            // Simulates a catalog restored from an older backup or edited
+            // outside the app, where the parent row is gone but the child still
+            // points at it.
+            connection
+                .execute_batch("PRAGMA foreign_keys = OFF;")
+                .expect("disable foreign keys");
+            connection
+                .execute(
+                    "UPDATE collections SET parent_collection_id=?1 WHERE id=?2",
+                    (999_999_i64, parent.id),
+                )
+                .expect("orphan the parent collection");
+            connection
+                .execute_batch("PRAGMA foreign_keys = ON;")
+                .expect("restore foreign keys");
+        }
+
+        let nodes = list_browse_nodes(&repository).expect("browse nodes");
+        let orphan_node = nodes
+            .iter()
+            .find_map(|node| match node {
+                BrowseNode::Collection {
+                    collection,
+                    children,
+                } if collection.id == parent.id => Some(children),
+                _ => None,
+            })
+            .expect("orphaned collection must stay visible");
+        assert!(matches!(
+            orphan_node.first(),
+            Some(BrowseNode::Collection { collection, .. }) if collection.id == child.id
+        ));
     }
 
     #[test]

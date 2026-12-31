@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { fetchAssetGroups, fetchAssetsInGroup } from "../api";
+import { assetCardContextFor } from "../assetCardContext";
 import { classificationValueLabel } from "../classificationLabels";
 import type {
   AssetGroupField,
@@ -33,6 +34,7 @@ type Props = {
   onSelect: (asset: AssetListItem, modifiers?: SelectionModifiers) => void;
   onToggleSelection: (asset: AssetListItem, modifiers?: SelectionModifiers) => void;
   onOpen: (asset: AssetListItem) => void;
+  onAssetContextMenu?: (asset: AssetListItem, event: React.MouseEvent<HTMLElement>) => void;
   onClearSelection: () => void;
   onUpdateRating: (assetId: number, rating: number) => void;
   onUpdateColorLabel: (assetId: number, colorLabel: ManualColorLabel | null) => void;
@@ -60,6 +62,7 @@ export function GroupedAssetGrid({
   onSelect,
   onToggleSelection,
   onOpen,
+  onAssetContextMenu,
   onClearSelection,
   onUpdateRating,
   onUpdateColorLabel,
@@ -168,6 +171,7 @@ export function GroupedAssetGrid({
           onSelect={onSelect}
           onToggleSelection={onToggleSelection}
           onOpen={onOpen}
+          onAssetContextMenu={onAssetContextMenu}
           onClearSelection={onClearSelection}
           onUpdateRating={onUpdateRating}
           onUpdateColorLabel={onUpdateColorLabel}
@@ -202,6 +206,7 @@ function GroupedAssetSection({
   onSelect,
   onToggleSelection,
   onOpen,
+  onAssetContextMenu,
   onClearSelection,
   onUpdateRating,
   onUpdateColorLabel,
@@ -319,6 +324,7 @@ function GroupedAssetSection({
                 <AssetCard
                   key={asset.id}
                   asset={asset}
+                  context={assetCardContextFor(asset, query)}
                   thumbnailProfile={thumbnailProfile}
                   active={activeAssetId === asset.id}
                   selected={selectedAssetIdSet.has(asset.id)}
@@ -326,6 +332,7 @@ function GroupedAssetSection({
                   onSelect={onSelect}
                   onToggleSelection={onToggleSelection}
                   onOpen={onOpen}
+                  onAssetContextMenu={onAssetContextMenu}
                   onUpdateRating={onUpdateRating}
                   onUpdateColorLabel={onUpdateColorLabel}
                   favorite={favoriteAssetIds.has(asset.id)}

@@ -1,17 +1,34 @@
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
+import { createPortal } from "react-dom";
 
-import type {
-  AssetFilter,
-  BrowseNode,
-  CollectionSummary,
-  LibrarySummary,
-  SemanticGroupSummary,
-  SemanticLabelDescriptor,
+import {
+  CAPTURE_METADATA_FIELDS,
+  type AssetFilter,
+  type AssetQueryV1,
+  type BrowseNode,
+  type CollectionSummary,
+  type LibrarySummary,
+  type SemanticGroupSummary,
+  type SemanticLabelDescriptor,
 } from "../types";
-import { primaryCategoryOptions } from "../classificationLabels";
+import { DEFAULT_COLOR_HUE_STRICTNESS } from "../colorFilter";
+import { fetchSubjectCounts } from "../api";
+import { canonicalSubjectFilterValue, subjectFilterOptions } from "../classificationLabels";
 import { ColorRangeFilter } from "./ColorRangeFilter";
+import { CaptureMetadataFilter } from "./CaptureMetadataFilter";
+import { AdvancedPhotoFilters } from "./AdvancedPhotoFilters";
 import { BooksIcon, ChevronIcon, FolderIcon, HeartFolderIcon, LibraryIcon } from "./Icons";
 import { RangePair } from "./RangePair";
+import "./sidebarDensity.css";
+import "./compactPhotoControls.css";
 
 interface SidebarProps {
   libraries: LibrarySummary[];
@@ -20,6 +37,8 @@ interface SidebarProps {
   groups: SemanticGroupSummary[];
   catalog: SemanticLabelDescriptor[];
   filter: AssetFilter;
+  query: AssetQueryV1;
+  refreshKey: number;
   collections: CollectionSummary[];
   allSourceActive: boolean;
   favoriteSourceActive: boolean;
@@ -31,6 +50,10 @@ interface SidebarProps {
   onCreateCollection: (name: string, parentCollectionId: number | null) => void;
   onSelectLibrary: (id: number) => void;
   onRescanLibrary: (library: LibrarySummary) => void;
+  onRelinkLibrary: (library: LibrarySummary) => void;
+  isRelinkDisabled: boolean;
+  onReanalyzeLibrary: (library: LibrarySummary) => void;
+  isReanalysisDisabled: (library: LibrarySummary) => boolean;
   onOpenLibrary: (library: LibrarySummary) => void;
   onShowLibraryInfo: (library: LibrarySummary) => void;
   onRemoveLibrary: (library: LibrarySummary) => void;
@@ -45,14 +68,58 @@ interface SidebarProps {
   onDeleteCollection: (collection: CollectionSummary, hasChildren: boolean) => void;
 }
 
+interface LibraryMenuPosition {
+  left: number;
+  top: number;
+}
+
+export function resetToneColorFilters(filter: AssetFilter): AssetFilter {
+  return {
+    ...filter,
+    toneLabels: [],
+    colorCategories: [],
+    saturationLevels: [],
+    colorHueCenter: null,
+    colorHueWidth: null,
+    colorHueStrictness: DEFAULT_COLOR_HUE_STRICTNESS,
+    brightnessMin: null,
+    brightnessMax: null,
+    saturationMin: null,
+    saturationMax: null,
+  };
+}
+
+function hasToneColorFilters(filter: AssetFilter) {
+  return (
+    filter.toneLabels.length > 0 ||
+    filter.colorCategories.length > 0 ||
+    filter.saturationLevels.length > 0 ||
+    filter.colorHueCenter !== null ||
+    filter.colorHueWidth !== null ||
+    filter.colorHueStrictness !== DEFAULT_COLOR_HUE_STRICTNESS ||
+    filter.brightnessMin !== null ||
+    filter.brightnessMax !== null ||
+    filter.saturationMin !== null ||
+    filter.saturationMax !== null
+  );
+}
+
+const LIBRARY_MENU_VIEWPORT_MARGIN = 8;
+const LIBRARY_MENU_ANCHOR_GAP = 4;
+
+function clampPosition(value: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, value));
+}
+
 export function Sidebar(props: SidebarProps) {
   const {
     libraries,
     browseNodes,
     selectedLibraryId,
-    groups,
     catalog,
     filter,
+    query,
+    refreshKey,
     collections,
     allSourceActive,
     favoriteSourceActive,
@@ -64,6 +131,10 @@ export function Sidebar(props: SidebarProps) {
     onCreateCollection,
     onSelectLibrary,
     onRescanLibrary,
+    onRelinkLibrary,
+    isRelinkDisabled,
+    onReanalyzeLibrary,
+    isReanalysisDisabled,
     onOpenLibrary,
     onShowLibraryInfo,
     onRemoveLibrary,
@@ -81,12 +152,46 @@ export function Sidebar(props: SidebarProps) {
   const [collapsedCollectionIds, setCollapsedCollectionIds] = useState<Set<number>>(new Set());
   const [openLibraryMenuId, setOpenLibraryMenuId] = useState<number | null>(null);
   const [openCollectionMenuId, setOpenCollectionMenuId] = useState<number | null>(null);
+  const libraryMenuPortalRoot = document.querySelector<HTMLElement>(".photo-app");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [createCollectionOpen, setCreateCollectionOpen] = useState(false);
   const [newCollectionName, setNewCollectionName] = useState("");
   const [newCollectionParentId, setNewCollectionParentId] = useState<number | null>(null);
   const [draggingLibraryId, setDraggingLibraryId] = useState<number | null>(null);
   const [dropTargetId, setDropTargetId] = useState<number | "root" | null>(null);
+  // Subject options describe the current scope with the subject filter removed.
+  // Keep the result keyed to prevent old requests from displaying stale counts.
+  const subjectQueryKey = JSON.stringify({
+    ...query,
+    page: 1,
+    pageSize: 120,
+    sort: "file_name",
+    sortColor: undefined,
+    direction: "asc",
+    filter: { ...query.filter, auxiliaryTags: [], excludedAuxiliaryTags: [], semanticMatch: "any" },
+  });
+  const subjectRequestKey = `${refreshKey}:${subjectQueryKey}`;
+  const [subjectCounts, setSubjectCounts] = useState<{
+    key: string;
+    groups: SemanticGroupSummary[];
+  } | null>(null);
+  useEffect(() => {
+    let current = true;
+    const timer = window.setTimeout(() => {
+      void fetchSubjectCounts(JSON.parse(subjectQueryKey) as AssetQueryV1)
+        .then((result) => {
+          if (current) setSubjectCounts({ key: subjectRequestKey, groups: result });
+        })
+        .catch(() => {
+          if (current) setSubjectCounts({ key: subjectRequestKey, groups: [] });
+        });
+    }, 120);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [subjectQueryKey, subjectRequestKey]);
+  const currentSubjectCounts = subjectCounts?.key === subjectRequestKey ? subjectCounts.groups : [];
   const pointerDragRef = useRef<PointerDragState | null>(null);
   const suppressLibraryClickRef = useRef(false);
   const librariesRef = useRef(libraries);
@@ -97,19 +202,29 @@ export function Sidebar(props: SidebarProps) {
         .filter((node): node is Extract<BrowseNode, { kind: "source" }> => node.kind === "source")
         .map(browseSourceNodeToLibraryTreeNode)
     : libraryTree;
-  const collectionNodes = browseNodes.filter(
+  const browseCollectionNodes = browseNodes.filter(
     (node): node is Extract<BrowseNode, { kind: "collection" }> => node.kind === "collection",
   );
+  // `browseNodes` is normally the only source for the library tree. Falling back
+  // to the collection list keeps user-created libraries visible when that
+  // request fails or is still pending, instead of silently rendering an empty
+  // sidebar (source nodes already have the same kind of fallback).
+  const collectionNodes =
+    browseCollectionNodes.length > 0 || collections.length === 0
+      ? browseCollectionNodes
+      : buildCollectionNodesFromSummaries(collections);
   const manualCollections = collections.filter(
     (collection) => collection.collectionKind === "manual",
   );
-  const sidebarStyle =
-    libraryPanelRatio === null
-      ? undefined
-      : ({
-          "--sidebar-library-track": `${libraryPanelRatio}fr`,
-          "--sidebar-filter-track": `${1 - libraryPanelRatio}fr`,
-        } as CSSProperties);
+  const effectiveLibraryPanelRatio = libraryPanelRatio ?? 1 / 3;
+  const sidebarStyle = {
+    "--sidebar-library-track": `${effectiveLibraryPanelRatio}fr`,
+    "--sidebar-filter-track": `${1 - effectiveLibraryPanelRatio}fr`,
+  } as CSSProperties;
+  const captureMetadataSelectionCount = CAPTURE_METADATA_FIELDS.reduce(
+    (count, field) => count + (filter.captureMetadata?.[field].length ?? 0),
+    0,
+  );
 
   useEffect(() => {
     librariesRef.current = libraries;
@@ -210,7 +325,7 @@ export function Sidebar(props: SidebarProps) {
     const target = event.target;
     if (
       target instanceof Element &&
-      target.closest(".library-menu-trigger, .library-tree-expander")
+      target.closest(".library-menu-trigger, .library-tree-expander, .library-context-menu")
     ) {
       return;
     }
@@ -412,6 +527,7 @@ export function Sidebar(props: SidebarProps) {
                 collapsedLibraryIds={collapsedLibraryIds}
                 selectedLibraryId={selectedLibraryId}
                 openLibraryMenuId={openLibraryMenuId}
+                menuPortalRoot={libraryMenuPortalRoot}
                 onToggle={(id) =>
                   setCollapsedLibraryIds((current) => {
                     const next = new Set(current);
@@ -423,6 +539,10 @@ export function Sidebar(props: SidebarProps) {
                 onOpenMenu={setOpenLibraryMenuId}
                 onSelectLibrary={selectLibraryFromRow}
                 onRescanLibrary={onRescanLibrary}
+                onRelinkLibrary={onRelinkLibrary}
+                isRelinkDisabled={isRelinkDisabled}
+                onReanalyzeLibrary={onReanalyzeLibrary}
+                isReanalysisDisabled={isReanalysisDisabled}
                 onOpenLibrary={onOpenLibrary}
                 onShowLibraryInfo={onShowLibraryInfo}
                 onRemoveLibrary={onRemoveLibrary}
@@ -450,7 +570,7 @@ export function Sidebar(props: SidebarProps) {
       </section>
 
       <SidebarResizeHandle
-        libraryPanelRatio={libraryPanelRatio}
+        libraryPanelRatio={effectiveLibraryPanelRatio}
         onChange={onLibraryPanelRatioChange}
       />
 
@@ -473,8 +593,18 @@ export function Sidebar(props: SidebarProps) {
                 className="panel-section sidebar-tone-color-section"
                 aria-labelledby="sidebar-tone-color-title"
               >
-                <div className="panel-section-heading">
+                <div className="panel-section-heading sidebar-tone-color-heading">
                   <span id="sidebar-tone-color-title">影调与颜色</span>
+                  <button
+                    type="button"
+                    className="color-range-reset sidebar-tone-color-reset"
+                    aria-label="重置影调与颜色筛选"
+                    title="重置影调与颜色筛选"
+                    disabled={!hasToneColorFilters(filter)}
+                    onClick={() => onFilterChange(resetToneColorFilters(filter))}
+                  >
+                    重置
+                  </button>
                 </div>
 
                 <div className="sidebar-filter-subsection">
@@ -505,7 +635,6 @@ export function Sidebar(props: SidebarProps) {
                 <div className="sidebar-filter-subsection sidebar-tone-range-subsection">
                   <div className="sidebar-filter-subsection-heading">
                     <strong>影调范围</strong>
-                    <span>亮度 / 饱和度</span>
                   </div>
                   <div className="range-filters">
                     <RangePair
@@ -532,24 +661,13 @@ export function Sidebar(props: SidebarProps) {
                 </div>
               </section>
 
-              <SemanticFilterSection
-                title="拍摄题材"
-                categoryGroup="scene"
-                labels={primaryCategoryOptions(catalog).map(({ value, label }) => ({
+              <SubjectFilterSection
+                labels={subjectFilterOptions(catalog).map(({ value, label }) => ({
                   id: value,
                   displayName: label,
                 }))}
                 filter={filter}
-                groups={groups}
-                onFilterChange={onFilterChange}
-              />
-
-              <SemanticFilterSection
-                title="主体标签"
-                categoryGroup="subject"
-                labels={catalog.filter((label) => label.categoryGroup === "subject")}
-                filter={filter}
-                groups={groups}
+                groups={currentSubjectCounts}
                 onFilterChange={onFilterChange}
               />
 
@@ -560,6 +678,29 @@ export function Sidebar(props: SidebarProps) {
                   onChange={(capturedFrom, capturedTo) =>
                     onFilterChange({ ...filter, capturedFrom, capturedTo })
                   }
+                />
+              </PanelSection>
+
+              <AdvancedPhotoFilters
+                filter={filter}
+                collections={collections}
+                onFilterChange={onFilterChange}
+              />
+
+              <PanelSection
+                title="拍摄参数"
+                trailing={
+                  captureMetadataSelectionCount > 0
+                    ? String(captureMetadataSelectionCount)
+                    : undefined
+                }
+                reserveTrailing
+              >
+                <CaptureMetadataFilter
+                  query={query}
+                  filter={filter}
+                  refreshKey={refreshKey}
+                  onFilterChange={onFilterChange}
                 />
               </PanelSection>
             </>
@@ -578,7 +719,7 @@ function SidebarResizeHandle({
   libraryPanelRatio,
   onChange,
 }: {
-  libraryPanelRatio: number | null;
+  libraryPanelRatio: number;
   onChange: (ratio: number) => void;
 }) {
   const dragRef = useRef<{
@@ -644,7 +785,7 @@ function SidebarResizeHandle({
     event.preventDefault();
     const layout = readLayout(event.currentTarget);
     if (!layout) return;
-    const currentRatio = libraryPanelRatio ?? layout.currentRatio;
+    const currentRatio = libraryPanelRatio;
     const nextRatio =
       currentRatio +
       (event.key === "ArrowDown" ? SIDEBAR_RESIZE_STEP : -SIDEBAR_RESIZE_STEP) /
@@ -652,7 +793,7 @@ function SidebarResizeHandle({
     onChange(clampRatio(nextRatio, layout.minRatio, layout.maxRatio));
   };
 
-  const currentPercent = Math.round((libraryPanelRatio ?? 0.5) * 100);
+  const currentPercent = Math.round(libraryPanelRatio * 100);
   return (
     <div
       className="sidebar-vertical-resize-handle"
@@ -662,11 +803,7 @@ function SidebarResizeHandle({
       aria-valuemin={15}
       aria-valuemax={85}
       aria-valuenow={currentPercent}
-      aria-valuetext={
-        libraryPanelRatio === null
-          ? "图库与筛选各占一半"
-          : `图库 ${currentPercent}%，筛选 ${100 - currentPercent}%`
-      }
+      aria-valuetext={`图库 ${currentPercent}%，筛选 ${100 - currentPercent}%`}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onPointerDown={(event) => {
@@ -725,6 +862,42 @@ function browseSourceNodeToLibraryTreeNode(
       .filter((child): child is Extract<BrowseNode, { kind: "source" }> => child.kind === "source")
       .map(browseSourceNodeToLibraryTreeNode),
   };
+}
+
+type CollectionBrowseNode = Extract<BrowseNode, { kind: "collection" }>;
+
+function buildCollectionNodesFromSummaries(
+  collections: CollectionSummary[],
+): CollectionBrowseNode[] {
+  const knownIds = new Set(collections.map((collection) => collection.id));
+  const build = (parentId: number | null, seen: Set<number>): CollectionBrowseNode[] =>
+    collections
+      .filter((collection) => {
+        const parent = collection.parentCollectionId;
+        // A parent row that no longer exists would otherwise hide the collection.
+        const effectiveParent = parent !== null && knownIds.has(parent) ? parent : null;
+        return effectiveParent === parentId && !seen.has(collection.id);
+      })
+      .sort((left, right) => {
+        const leftSystem = left.systemKey === "default_favorites" ? 0 : 1;
+        const rightSystem = right.systemKey === "default_favorites" ? 0 : 1;
+        if (leftSystem !== rightSystem) return leftSystem - rightSystem;
+        if (left.displayOrder !== right.displayOrder) return left.displayOrder - right.displayOrder;
+        const leftName = left.name.toLowerCase();
+        const rightName = right.name.toLowerCase();
+        if (leftName !== rightName) return leftName < rightName ? -1 : 1;
+        return left.id - right.id;
+      })
+      .map((collection) => {
+        const nextSeen = new Set(seen);
+        nextSeen.add(collection.id);
+        return {
+          kind: "collection" as const,
+          collection,
+          children: build(collection.id, nextSeen),
+        };
+      });
+  return build(null, new Set());
 }
 
 interface PointerDragState {
@@ -866,7 +1039,9 @@ function CollectionTreeNode({
               </div>
             ) : null}
           </>
-        ) : null}
+        ) : (
+          <span className="collection-menu-reservation" aria-hidden="true" />
+        )}
       </div>
       {expanded
         ? node.children
@@ -908,10 +1083,15 @@ function LibraryTreeNode({
   collapsedLibraryIds,
   selectedLibraryId,
   openLibraryMenuId,
+  menuPortalRoot,
   onToggle,
   onOpenMenu,
   onSelectLibrary,
   onRescanLibrary,
+  onRelinkLibrary,
+  isRelinkDisabled,
+  onReanalyzeLibrary,
+  isReanalysisDisabled,
   onOpenLibrary,
   onShowLibraryInfo,
   onRemoveLibrary,
@@ -927,10 +1107,15 @@ function LibraryTreeNode({
   collapsedLibraryIds: Set<number>;
   selectedLibraryId: number | null;
   openLibraryMenuId: number | null;
+  menuPortalRoot: HTMLElement | null;
   onToggle: (id: number) => void;
   onOpenMenu: (id: number | null) => void;
   onSelectLibrary: (id: number) => void;
   onRescanLibrary: (library: LibrarySummary) => void;
+  onRelinkLibrary: (library: LibrarySummary) => void;
+  isRelinkDisabled: boolean;
+  onReanalyzeLibrary: (library: LibrarySummary) => void;
+  isReanalysisDisabled: (library: LibrarySummary) => boolean;
   onOpenLibrary: (library: LibrarySummary) => void;
   onShowLibraryInfo: (library: LibrarySummary) => void;
   onRemoveLibrary: (library: LibrarySummary) => void;
@@ -939,6 +1124,10 @@ function LibraryTreeNode({
 }) {
   const { library } = node;
   const menuOpen = openLibraryMenuId === library.id;
+  const menuTriggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const focusMenuOnOpenRef = useRef(false);
+  const [menuPosition, setMenuPosition] = useState<LibraryMenuPosition | null>(null);
   const label = library.name || library.sourcePath;
   const rowClassName = [
     "library-tree-row",
@@ -948,6 +1137,134 @@ function LibraryTreeNode({
   ]
     .filter(Boolean)
     .join(" ");
+
+  const updateMenuPosition = useCallback(() => {
+    if (!menuOpen) return;
+    const trigger = menuTriggerRef.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+
+    const triggerRect = trigger.getBoundingClientRect();
+    const libraryAreaRect = trigger
+      .closest<HTMLElement>(".sidebar-library-area")
+      ?.getBoundingClientRect();
+    if (
+      triggerRect.height > 0 &&
+      ((libraryAreaRect &&
+        libraryAreaRect.height > 0 &&
+        (triggerRect.bottom <= libraryAreaRect.top || triggerRect.top >= libraryAreaRect.bottom)) ||
+        triggerRect.bottom <= 0 ||
+        triggerRect.top >= window.innerHeight)
+    ) {
+      onOpenMenu(null);
+      return;
+    }
+
+    const viewportWidth = window.innerWidth || document.documentElement.clientWidth;
+    const viewportHeight = window.innerHeight || document.documentElement.clientHeight;
+    if (viewportWidth <= 0 || viewportHeight <= 0) return;
+
+    const menuRect = menu.getBoundingClientRect();
+    const width =
+      menuRect.width ||
+      menu.offsetWidth ||
+      Math.min(210, viewportWidth - LIBRARY_MENU_VIEWPORT_MARGIN * 2);
+    const measuredHeight =
+      menuRect.height ||
+      menu.offsetHeight ||
+      menu.scrollHeight ||
+      menu.querySelectorAll("button").length * 34 + 12;
+    const height = Math.min(
+      measuredHeight,
+      Math.max(0, viewportHeight - LIBRARY_MENU_VIEWPORT_MARGIN * 2),
+    );
+    const maximumLeft = Math.max(
+      LIBRARY_MENU_VIEWPORT_MARGIN,
+      viewportWidth - LIBRARY_MENU_VIEWPORT_MARGIN - width,
+    );
+    const left = clampPosition(
+      triggerRect.right - width,
+      LIBRARY_MENU_VIEWPORT_MARGIN,
+      maximumLeft,
+    );
+    const maximumTop = Math.max(
+      LIBRARY_MENU_VIEWPORT_MARGIN,
+      viewportHeight - LIBRARY_MENU_VIEWPORT_MARGIN - height,
+    );
+    const panelTop = Math.max(
+      LIBRARY_MENU_VIEWPORT_MARGIN,
+      libraryAreaRect?.top ?? LIBRARY_MENU_VIEWPORT_MARGIN,
+    );
+    const panelBottom = Math.min(
+      viewportHeight - LIBRARY_MENU_VIEWPORT_MARGIN,
+      libraryAreaRect?.bottom ?? viewportHeight - LIBRARY_MENU_VIEWPORT_MARGIN,
+    );
+    const gap = LIBRARY_MENU_ANCHOR_GAP;
+    const panelBelowSpace = panelBottom - triggerRect.bottom - gap;
+    const panelAboveSpace = triggerRect.top - panelTop - gap;
+    const viewportBelowSpace =
+      viewportHeight - LIBRARY_MENU_VIEWPORT_MARGIN - triggerRect.bottom - gap;
+    const viewportAboveSpace = triggerRect.top - LIBRARY_MENU_VIEWPORT_MARGIN - gap;
+
+    let top: number;
+    if (panelBelowSpace >= height) {
+      top = triggerRect.bottom + gap;
+    } else if (panelAboveSpace >= height) {
+      top = triggerRect.top - height - gap;
+    } else if (viewportBelowSpace >= height) {
+      top = triggerRect.bottom + gap;
+    } else if (viewportAboveSpace >= height) {
+      top = triggerRect.top - height - gap;
+    } else {
+      top = clampPosition(triggerRect.bottom + gap, LIBRARY_MENU_VIEWPORT_MARGIN, maximumTop);
+    }
+
+    const nextPosition = {
+      left,
+      top: clampPosition(top, LIBRARY_MENU_VIEWPORT_MARGIN, maximumTop),
+    };
+    setMenuPosition((current) =>
+      current?.left === nextPosition.left && current.top === nextPosition.top
+        ? current
+        : nextPosition,
+    );
+  }, [menuOpen, onOpenMenu]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuPortalRoot) return undefined;
+
+    updateMenuPosition();
+    const reposition = () => updateMenuPosition();
+    window.addEventListener("resize", reposition);
+    document.addEventListener("scroll", reposition, true);
+    return () => {
+      window.removeEventListener("resize", reposition);
+      document.removeEventListener("scroll", reposition, true);
+    };
+  }, [menuOpen, menuPortalRoot, updateMenuPosition]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuPosition || !focusMenuOnOpenRef.current) return;
+    menuRef.current
+      ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
+      ?.focus({ preventScroll: true });
+    focusMenuOnOpenRef.current = false;
+  }, [menuOpen, menuPosition]);
+
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      menuTriggerRef.current?.focus({ preventScroll: true });
+      setMenuPosition(null);
+      onOpenMenu(null);
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [menuOpen, onOpenMenu]);
+
   return (
     <>
       <div
@@ -957,6 +1274,7 @@ function LibraryTreeNode({
         onPointerDown={(event) => onPointerDown(library.id, event)}
         onContextMenu={(event) => {
           event.preventDefault();
+          setMenuPosition(null);
           onOpenMenu(library.id);
         }}
       >
@@ -987,65 +1305,103 @@ function LibraryTreeNode({
         <button
           type="button"
           className="library-menu-trigger"
+          ref={menuTriggerRef}
           aria-label={`${label}图库菜单`}
+          aria-expanded={menuOpen}
           onClick={(event) => {
             event.stopPropagation();
+            if (!menuOpen) setMenuPosition(null);
+            focusMenuOnOpenRef.current = !menuOpen && event.detail === 0;
             onOpenMenu(menuOpen ? null : library.id);
           }}
         >
           …
         </button>
-        {menuOpen ? (
-          <div className="library-context-menu" role="menu">
-            <button
-              type="button"
-              onClick={() => {
-                onOpenMenu(null);
-                onRescanLibrary(library);
-              }}
-            >
-              重新扫描
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenMenu(null);
-                onOpenLibrary(library);
-              }}
-            >
-              在资源管理器中显示
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOpenMenu(null);
-                onShowLibraryInfo(library);
-              }}
-            >
-              图库信息
-            </button>
-            <button
-              type="button"
-              disabled={library.parentLibraryId === null}
-              onClick={() => {
-                onOpenMenu(null);
-                onChangeLibraryParent(library, null);
-              }}
-            >
-              移出当前父图库
-            </button>
-            <button
-              type="button"
-              className="danger-action"
-              onClick={() => {
-                onOpenMenu(null);
-                onRemoveLibrary(library);
-              }}
-            >
-              从图库移除
-            </button>
-          </div>
-        ) : null}
+        {menuOpen && menuPortalRoot
+          ? createPortal(
+              <div
+                className="library-context-menu"
+                ref={menuRef}
+                role="menu"
+                style={{
+                  left: `${menuPosition?.left ?? 0}px`,
+                  top: `${menuPosition?.top ?? 0}px`,
+                  visibility: menuPosition ? "visible" : "hidden",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenMenu(null);
+                    onRescanLibrary(library);
+                  }}
+                >
+                  重新扫描
+                </button>
+                <button
+                  type="button"
+                  disabled={isRelinkDisabled}
+                  onClick={() => {
+                    onOpenMenu(null);
+                    onRelinkLibrary(library);
+                  }}
+                >
+                  更改图库地址…
+                </button>
+                {library.sourcePath.trim() ? (
+                  <button
+                    type="button"
+                    disabled={isReanalysisDisabled(library)}
+                    onClick={() => {
+                      onOpenMenu(null);
+                      onReanalyzeLibrary(library);
+                    }}
+                  >
+                    重新分析图库…
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenMenu(null);
+                    onOpenLibrary(library);
+                  }}
+                >
+                  在资源管理器中显示
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenMenu(null);
+                    onShowLibraryInfo(library);
+                  }}
+                >
+                  图库信息
+                </button>
+                <button
+                  type="button"
+                  disabled={library.parentLibraryId === null}
+                  onClick={() => {
+                    onOpenMenu(null);
+                    onChangeLibraryParent(library, null);
+                  }}
+                >
+                  移出当前父图库
+                </button>
+                <button
+                  type="button"
+                  className="danger-action"
+                  onClick={() => {
+                    onOpenMenu(null);
+                    onRemoveLibrary(library);
+                  }}
+                >
+                  从图库移除
+                </button>
+              </div>,
+              menuPortalRoot,
+            )
+          : null}
       </div>
       {expanded
         ? node.children.map((child) => (
@@ -1060,10 +1416,15 @@ function LibraryTreeNode({
               collapsedLibraryIds={collapsedLibraryIds}
               selectedLibraryId={selectedLibraryId}
               openLibraryMenuId={openLibraryMenuId}
+              menuPortalRoot={menuPortalRoot}
               onToggle={onToggle}
               onOpenMenu={onOpenMenu}
               onSelectLibrary={onSelectLibrary}
               onRescanLibrary={onRescanLibrary}
+              onRelinkLibrary={onRelinkLibrary}
+              isRelinkDisabled={isRelinkDisabled}
+              onReanalyzeLibrary={onReanalyzeLibrary}
+              isReanalysisDisabled={isReanalysisDisabled}
               onOpenLibrary={onOpenLibrary}
               onShowLibraryInfo={onShowLibraryInfo}
               onRemoveLibrary={onRemoveLibrary}
@@ -1102,62 +1463,123 @@ function PanelSection({
   );
 }
 
-function SemanticFilterSection({
-  title,
+function SubjectFilterSection({
   labels,
-  categoryGroup,
   filter,
   groups,
   onFilterChange,
 }: {
-  title: string;
   labels: Array<Pick<SemanticLabelDescriptor, "id" | "displayName">>;
-  categoryGroup: string;
   filter: AssetFilter;
   groups: SemanticGroupSummary[];
   onFilterChange: (filter: AssetFilter) => void;
 }) {
-  const primary = categoryGroup === "scene";
-  const selectedValues = primary ? filter.primaryCategories : filter.auxiliaryTags;
+  const selectedValues = [...new Set(filter.auxiliaryTags.map(canonicalSubjectFilterValue))];
+  const excludedValues = [
+    ...new Set((filter.excludedAuxiliaryTags ?? []).map(canonicalSubjectFilterValue)),
+  ];
+  const [mode, setMode] = useState<"include" | "exclude">("include");
+  const labelName = (id: string) => labels.find((label) => label.id === id)?.displayName ?? id;
+
+  const renderChip = (label: Pick<SemanticLabelDescriptor, "id" | "displayName">) => {
+    const included = selectedValues.includes(label.id);
+    const excluded = excludedValues.includes(label.id);
+    const active = mode === "include" ? included : excluded;
+    const count = groups.find((group) => group.labelId === label.id)?.assetCount;
+    return (
+      <button
+        type="button"
+        className={`filter-chip${active ? " is-active" : ""}${mode === "exclude" && active ? " is-excluded" : ""}`}
+        key={label.id}
+        aria-pressed={active}
+        onClick={() =>
+          onFilterChange(
+            mode === "include"
+              ? {
+                  ...filter,
+                  auxiliaryTags: toggleValue(selectedValues, label.id),
+                  excludedAuxiliaryTags: excludedValues.filter((id) => id !== label.id),
+                }
+              : {
+                  ...filter,
+                  excludedAuxiliaryTags: toggleValue(excludedValues, label.id),
+                  auxiliaryTags: selectedValues.filter((id) => id !== label.id),
+                },
+          )
+        }
+      >
+        {label.displayName}
+        {mode === "include" && excluded
+          ? "（排除）"
+          : mode === "exclude" && included
+            ? "（包含）"
+            : ""}
+        {count !== undefined ? <small>{count}</small> : null}
+      </button>
+    );
+  };
 
   return (
     <PanelSection
-      title={title}
-      trailing={selectedValues.length ? `${selectedValues.length}` : undefined}
+      title="主体"
+      trailing={
+        selectedValues.length + excludedValues.length
+          ? `${selectedValues.length + excludedValues.length}`
+          : undefined
+      }
       reserveTrailing
     >
-      <div className="chip-grid">
-        {labels.map((label) => {
-          const active = selectedValues.includes(label.id);
-          const count = groups.find((group) => group.labelId === label.id)?.assetCount;
-          return (
+      <div className="sidebar-subject-mode" role="group" aria-label="主体筛选方式">
+        <button
+          type="button"
+          className={mode === "include" ? "is-active" : ""}
+          aria-pressed={mode === "include"}
+          onClick={() => setMode("include")}
+        >
+          包含
+        </button>
+        <button
+          type="button"
+          className={mode === "exclude" ? "is-active" : ""}
+          aria-pressed={mode === "exclude"}
+          onClick={() => setMode("exclude")}
+        >
+          排除
+        </button>
+      </div>
+      {excludedValues.length > 0 ? (
+        <div className="sidebar-subject-exclusions" aria-label="已排除主体">
+          {excludedValues.map((id) => (
             <button
+              key={id}
               type="button"
-              className={active ? "filter-chip is-active" : "filter-chip"}
-              key={label.id}
+              className="filter-chip is-excluded"
+              aria-label={`移除排除 ${labelName(id)}`}
               onClick={() =>
                 onFilterChange({
                   ...filter,
-                  ...(primary
-                    ? {
-                        primaryCategories:
-                          filter.primaryCategories[0] === label.id ? [] : [label.id],
-                      }
-                    : { auxiliaryTags: toggleValue(filter.auxiliaryTags, label.id) }),
+                  excludedAuxiliaryTags: excludedValues.filter((value) => value !== id),
                 })
               }
             >
-              {label.displayName}
-              {count ? <small>{count}</small> : null}
+              排除 {labelName(id)} ×
             </button>
-          );
-        })}
+          ))}
+        </div>
+      ) : null}
+      <div
+        className="chip-grid"
+        role="group"
+        aria-label={mode === "include" ? "按主体筛选" : "排除主体筛选"}
+      >
+        {labels.map(renderChip)}
       </div>
-      {!primary && filter.auxiliaryTags.length > 1 ? (
-        <div className="match-mode" aria-label="语义标签匹配方式">
+      {mode === "include" && selectedValues.length > 1 ? (
+        <div className="match-mode" role="group" aria-label="主体标签匹配方式">
           <button
             type="button"
             className={filter.semanticMatch === "any" ? "is-active" : ""}
+            aria-pressed={filter.semanticMatch === "any"}
             onClick={() => onFilterChange({ ...filter, semanticMatch: "any" })}
           >
             任一标签
@@ -1165,6 +1587,7 @@ function SemanticFilterSection({
           <button
             type="button"
             className={filter.semanticMatch === "all" ? "is-active" : ""}
+            aria-pressed={filter.semanticMatch === "all"}
             onClick={() => onFilterChange({ ...filter, semanticMatch: "all" })}
           >
             同时包含
@@ -1179,6 +1602,98 @@ function toggleValue<T>(values: T[], value: T) {
   return values.includes(value) ? values.filter((item) => item !== value) : [...values, value];
 }
 
+const DATE_PRESETS = [
+  { id: "today", label: "今天" },
+  { id: "last7", label: "近 7 天" },
+  { id: "last30", label: "近 30 天" },
+  { id: "thisMonth", label: "本月" },
+  { id: "thisYear", label: "今年" },
+] as const;
+
+type DatePresetId = (typeof DATE_PRESETS)[number]["id"];
+
+const WEEKDAY_LABELS = ["一", "二", "三", "四", "五", "六", "日"];
+
+function padDatePart(value: number) {
+  return String(value).padStart(2, "0");
+}
+
+function toDateValue(date: Date) {
+  return `${date.getFullYear()}-${padDatePart(date.getMonth() + 1)}-${padDatePart(date.getDate())}`;
+}
+
+function parseDateValue(value: string) {
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(year, (month || 1) - 1, day || 1);
+}
+
+function startOfDay(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function startOfMonth(date: Date) {
+  return new Date(date.getFullYear(), date.getMonth(), 1);
+}
+
+function addDays(date: Date, days: number) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+/** Every preset ends today: a photo filter never needs to reach into the future. */
+function presetRange(id: DatePresetId): [string, string] {
+  const today = startOfDay(new Date());
+  switch (id) {
+    case "today":
+      return [toDateValue(today), toDateValue(today)];
+    case "last7":
+      return [toDateValue(addDays(today, -6)), toDateValue(today)];
+    case "last30":
+      return [toDateValue(addDays(today, -29)), toDateValue(today)];
+    case "thisMonth":
+      return [toDateValue(startOfMonth(today)), toDateValue(today)];
+    case "thisYear":
+      return [toDateValue(new Date(today.getFullYear(), 0, 1)), toDateValue(today)];
+  }
+}
+
+function matchPreset(fromDate: string, toDate: string): DatePresetId | null {
+  if (!fromDate && !toDate) return null;
+  for (const preset of DATE_PRESETS) {
+    const [presetFrom, presetTo] = presetRange(preset.id);
+    if (presetFrom === fromDate && presetTo === toDate) return preset.id;
+  }
+  return null;
+}
+
+interface CalendarDay {
+  value: string;
+  day: number;
+  outside: boolean;
+}
+
+/** Monday-first grid, padded to whole weeks so the month never changes height. */
+function buildMonthGrid(month: Date): CalendarDay[] {
+  const first = startOfMonth(month);
+  const leading = (first.getDay() + 6) % 7;
+  const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+  const total = Math.ceil((leading + daysInMonth) / 7) * 7;
+  const days: CalendarDay[] = [];
+  for (let index = 0; index < total; index += 1) {
+    const date = addDays(first, index - leading);
+    days.push({
+      value: toDateValue(date),
+      day: date.getDate(),
+      outside: date.getMonth() !== month.getMonth(),
+    });
+  }
+  return days;
+}
+
+function formatDayLabel(value: string) {
+  const date = parseDateValue(value);
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
 function DateRangeFilter({
   from,
   to,
@@ -1190,33 +1705,185 @@ function DateRangeFilter({
 }) {
   const fromDate = from?.slice(0, 10) ?? "";
   const toDate = to?.slice(0, 10) ?? "";
+  const activePreset = matchPreset(fromDate, toDate);
+  const [isCustomOpen, setIsCustomOpen] = useState(false);
+  const [viewMonth, setViewMonth] = useState(() =>
+    startOfMonth(fromDate ? parseDateValue(fromDate) : new Date()),
+  );
+
+  // Adjust state during render so the calendar follows a range that changed
+  // outside it (preset, native input, restored filter) without an effect.
+  const [syncedFrom, setSyncedFrom] = useState(fromDate);
+  if (syncedFrom !== fromDate) {
+    setSyncedFrom(fromDate);
+    if (fromDate) setViewMonth(startOfMonth(parseDateValue(fromDate)));
+  }
+
+  const todayValue = toDateValue(startOfDay(new Date()));
+  const days = buildMonthGrid(viewMonth);
+  const hasRange = Boolean(fromDate || toDate);
+
+  const handleDayClick = (value: string) => {
+    if (!fromDate || (fromDate && toDate)) {
+      onChange(value, null);
+      return;
+    }
+    if (value < fromDate) {
+      onChange(value, null);
+      return;
+    }
+    onChange(fromDate, value);
+  };
 
   return (
     <div className="date-range-filter">
-      <div className="date-range-fields">
-        <label>
-          <span>从</span>
-          <input
-            type="date"
-            aria-label="拍摄日期开始"
-            value={fromDate}
-            max={toDate || undefined}
-            onChange={(event) => onChange(event.target.value || null, to)}
-          />
-        </label>
-        <span className="date-range-separator">至</span>
-        <label>
-          <span>到</span>
-          <input
-            type="date"
-            aria-label="拍摄日期结束"
-            value={toDate}
-            min={fromDate || undefined}
-            onChange={(event) => onChange(from, event.target.value || null)}
-          />
-        </label>
+      <div className="chip-grid three" role="group" aria-label="快捷日期范围">
+        {DATE_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            className={`filter-chip${activePreset === preset.id ? " is-active" : ""}`}
+            aria-pressed={activePreset === preset.id}
+            onClick={() => {
+              const [presetFrom, presetTo] = presetRange(preset.id);
+              setIsCustomOpen(false);
+              onChange(presetFrom, presetTo);
+            }}
+          >
+            {preset.label}
+          </button>
+        ))}
+        <button
+          type="button"
+          className={`filter-chip${hasRange && !activePreset ? " is-active" : ""}`}
+          aria-pressed={hasRange && !activePreset}
+          aria-expanded={isCustomOpen}
+          onClick={() => setIsCustomOpen((open) => !open)}
+        >
+          自定义
+        </button>
       </div>
-      {fromDate || toDate ? (
+
+      {isCustomOpen ? (
+        <div className="date-range-calendar">
+          <div className="date-range-calendar-header">
+            <button
+              type="button"
+              className="date-range-month-step"
+              aria-label="上一个月"
+              onClick={() =>
+                setViewMonth((month) => new Date(month.getFullYear(), month.getMonth() - 1, 1))
+              }
+            >
+              ‹
+            </button>
+            <span className="date-range-month-label">
+              {`${viewMonth.getFullYear()}年${viewMonth.getMonth() + 1}月`}
+            </span>
+            <button
+              type="button"
+              className="date-range-month-step"
+              aria-label="下一个月"
+              onClick={() =>
+                setViewMonth((month) => new Date(month.getFullYear(), month.getMonth() + 1, 1))
+              }
+            >
+              ›
+            </button>
+          </div>
+          <div className="date-range-weekdays" aria-hidden="true">
+            {WEEKDAY_LABELS.map((label) => (
+              <span key={label}>{label}</span>
+            ))}
+          </div>
+          <div className="date-range-days">
+            {days.map((day) => {
+              const isStart = day.value === fromDate;
+              const isEnd = day.value === toDate;
+              const isInRange = Boolean(
+                fromDate && toDate && day.value > fromDate && day.value < toDate,
+              );
+              const classNames = ["date-range-day"];
+              if (day.outside) classNames.push("is-outside");
+              if (isStart) classNames.push("is-start");
+              if (isEnd) classNames.push("is-end");
+              if (isInRange) classNames.push("is-in-range");
+              if (day.value === todayValue) classNames.push("is-today");
+              return (
+                <button
+                  key={day.value}
+                  type="button"
+                  className={classNames.join(" ")}
+                  aria-label={formatDayLabel(day.value)}
+                  aria-pressed={isStart || isEnd}
+                  onClick={() => handleDayClick(day.value)}
+                >
+                  {day.day}
+                </button>
+              );
+            })}
+          </div>
+          <p className="date-range-hint">
+            {fromDate && !toDate
+              ? "再点一天作为结束日期"
+              : fromDate && toDate
+                ? "点一天重新选择范围"
+                : "点一天作为开始日期"}
+          </p>
+          <div className="date-range-fields">
+            <label>
+              <span>从</span>
+              <input
+                type="date"
+                aria-label="拍摄日期开始"
+                value={fromDate}
+                max={toDate || undefined}
+                onChange={(event) => onChange(event.target.value || null, to)}
+              />
+            </label>
+            <span className="date-range-separator">至</span>
+            <label>
+              <span>到</span>
+              <input
+                type="date"
+                aria-label="拍摄日期结束"
+                value={toDate}
+                min={fromDate || undefined}
+                onChange={(event) => onChange(from, event.target.value || null)}
+              />
+            </label>
+          </div>
+        </div>
+      ) : null}
+
+      {hasRange && !isCustomOpen ? (
+        <div className="date-range-fields" aria-label="本地日期范围">
+          <label>
+            <span>从</span>
+            <input
+              type="date"
+              aria-label="拍摄日期开始"
+              value={fromDate}
+              max={toDate || undefined}
+              onChange={(event) => onChange(event.target.value || null, to)}
+            />
+          </label>
+          <span className="date-range-separator">至</span>
+          <label>
+            <span>到</span>
+            <input
+              type="date"
+              aria-label="拍摄日期结束"
+              value={toDate}
+              min={fromDate || undefined}
+              onChange={(event) => onChange(from, event.target.value || null)}
+            />
+          </label>
+          <small className="date-range-local-hint">按本地日期</small>
+        </div>
+      ) : null}
+
+      {hasRange ? (
         <div className="date-range-footer">
           <span>{`${formatDateValue(fromDate, "最早")} — ${formatDateValue(toDate, "最近")}`}</span>
           <button type="button" onClick={() => onChange(null, null)}>

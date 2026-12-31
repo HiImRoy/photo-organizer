@@ -14,6 +14,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::source_identity::{identity_key, paths_overlap};
 
 const HASH_BUFFER_SIZE: usize = 64 * 1024;
+/// Largest single chunk the copy stream may hand to the writer.
+pub const MAX_WRITE_CHUNK: usize = 1024 * 1024;
 
 /// Stable Windows file identity. It comes from the opened handle's filesystem
 /// metadata, never from a path, timestamp, or content hash.
@@ -187,6 +189,22 @@ impl FileOperationService {
         expected: &FileSnapshot,
     ) -> io::Result<SourceReadLease> {
         self.open_source_read_with_cancel(path, expected, &mut |_| Ok(()))
+    }
+
+    /// Open the source for the copy stream itself. Only identity, size and
+    /// modification time are verified here; the byte fingerprint is checked
+    /// against the same snapshot from the digest computed while streaming, so
+    /// the file is never read twice.
+    pub fn open_source_copy_read(
+        &self,
+        path: &Path,
+        expected: &FileSnapshot,
+    ) -> io::Result<SourceReadLease> {
+        let mut file = open_source_file(path)?;
+        let actual = source_metadata_from_handle(&file)?;
+        verify_source_metadata(expected, &actual)?;
+        file.seek(SeekFrom::Start(0))?;
+        Ok(SourceReadLease { file })
     }
 
     /// Cancellable form of `open_source_read`, with the same expected-snapshot
@@ -638,10 +656,10 @@ impl NewTargetWriter {
     /// Write one bounded chunk; callers should submit at most 64 KiB per call
     /// to keep cancellation checks bounded.
     pub fn write_chunk(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if bytes.len() > HASH_BUFFER_SIZE {
+        if bytes.len() > MAX_WRITE_CHUNK {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "write_chunk is limited to 64 KiB",
+                "write_chunk is limited to 1 MiB",
             ));
         }
         self.file_mut().write_all(bytes)
@@ -663,6 +681,10 @@ impl NewTargetWriter {
     /// Flush, sync, and snapshot from this still-held writer handle. Unlike
     /// `finish_and_sync`, this leaves the handle available for a same-handle
     /// abort if the caller's post-copy validation or journal commit fails.
+    ///
+    /// This re-reads the whole target to prove its bytes. The copy runner uses
+    /// [`NewTargetWriter::commit_stream_with_protected`] instead, which trusts
+    /// the hash computed while streaming and only proves the durable identity.
     pub fn sync_and_snapshot_with_protected(
         &mut self,
         latest_protected_roots: &[ProtectedRoot],
@@ -707,6 +729,70 @@ impl NewTargetWriter {
         #[cfg(not(windows))]
         {
             let _ = latest_protected_roots;
+            Err(unsupported(
+                "safe writer commit requires Windows handle semantics",
+            ))
+        }
+    }
+
+    /// Flush and durably sync a stream that was already hashed while it was
+    /// written. The resulting identity carries the caller's byte count and
+    /// digest, so the target is not read a second time. Any mismatch between
+    /// the written length and the handle length, or any identity/path change,
+    /// still fails closed.
+    pub fn commit_stream_with_protected(
+        &mut self,
+        written_bytes: u64,
+        blake3: &str,
+        latest_protected_roots: &[ProtectedRoot],
+    ) -> io::Result<CommittedTargetIdentity> {
+        #[cfg(windows)]
+        {
+            if self.aborted {
+                return Err(unsafe_path("aborted writer cannot be committed"));
+            }
+            let protected = merge_protected(&self.protected_roots, latest_protected_roots)?;
+            if durable_identity_from_handle(&self.root_lease)?.as_ref() != Some(&self.root_identity)
+                || final_path_by_handle(&self.root_lease)? != self.root_final_path
+            {
+                return Err(unsafe_path("output root changed while writing"));
+            }
+            validate_protected_roots(&protected)?;
+            let file = self
+                .file
+                .as_mut()
+                .ok_or_else(|| unsafe_path("writer handle is unavailable"))?;
+            file.flush()?;
+            file.sync_all()?;
+            let metadata = file.metadata()?;
+            ensure_regular_file_metadata(Path::new("<open target handle>"), &metadata)?;
+            if metadata.len() != written_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "written byte count does not match the target file length",
+                ));
+            }
+            let identity = durable_identity_from_handle(file)?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::Unsupported, "target has no durable file ID")
+            })?;
+            let final_path = final_path_by_handle(file)?;
+            verify_final_path_below(&self.root_final_path, &final_path)?;
+            reject_protected_overlap(&final_path, &protected)?;
+            if identity != self.created_identity {
+                return Err(unsafe_path(
+                    "writer handle no longer identifies its created file",
+                ));
+            }
+            Ok(CommittedTargetIdentity {
+                identity,
+                size_bytes: written_bytes,
+                blake3: blake3.to_owned(),
+                final_path,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (written_bytes, blake3, latest_protected_roots);
             Err(unsupported(
                 "safe writer commit requires Windows handle semantics",
             ))
@@ -1018,6 +1104,30 @@ fn verify_snapshot(expected: &FileSnapshot, actual: &FileSnapshot) -> io::Result
     }
     #[cfg(not(windows))]
     if expected.identity.is_some() {
+        return Err(unsupported(
+            "this platform cannot verify a Windows file identity",
+        ));
+    }
+    Ok(())
+}
+
+/// Metadata-only guard for the copy stream. The digest check happens after the
+/// copy, from the bytes that were actually written.
+fn verify_source_metadata(expected: &FileSnapshot, actual: &SourceFileMetadata) -> io::Result<()> {
+    if expected.size_bytes != actual.size_bytes
+        || expected.modified_time != actual.modified_time
+        || expected.identity != actual.identity
+    {
+        return Err(unsafe_path(
+            "source identity, size or modification time changed",
+        ));
+    }
+    #[cfg(windows)]
+    if actual.identity.is_none() {
+        return Err(unsupported("source has no durable Windows file identity"));
+    }
+    #[cfg(not(windows))]
+    if actual.identity.is_some() {
         return Err(unsupported(
             "this platform cannot verify a Windows file identity",
         ));

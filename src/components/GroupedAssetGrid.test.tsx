@@ -11,7 +11,13 @@ vi.mock("../api", () => api);
 
 import { GroupedAssetGrid } from "./GroupedAssetGrid";
 import { assetQueryFromV1, createAssetQueryV1 } from "../query";
-import type { AssetGroupPage, AssetListItem } from "../types";
+import {
+  emptyCaptureMetadataFilter,
+  emptyEffectiveClassification,
+  type AssetGroupPage,
+  type AssetListItem,
+  type AssetQuery,
+} from "../types";
 
 const query = assetQueryFromV1(createAssetQueryV1(null));
 const emptyItemsPage = { items: [], total: 0, page: 1, pageSize: 120 };
@@ -26,10 +32,10 @@ function groupsPage(labels: Array<[string, number]>): AssetGroupPage {
   };
 }
 
-function renderGrid(refreshKey = 0) {
+function renderGrid(refreshKey = 0, gridQuery: AssetQuery = query) {
   return render(
     <GroupedAssetGrid
-      query={query}
+      query={gridQuery}
       refreshKey={refreshKey}
       groupBy="primary_category"
       gridColumns={4}
@@ -47,6 +53,53 @@ function renderGrid(refreshKey = 0) {
       onToggleFavorite={vi.fn()}
     />,
   );
+}
+
+function contextAsset(): AssetListItem {
+  return {
+    id: 12,
+    libraryId: 1,
+    absolutePath: "C:\\fixtures\\context.jpg",
+    relativePath: "context.jpg",
+    fileName: "context.jpg",
+    extension: "jpg",
+    fileSize: 1024,
+    modifiedAt: Date.parse("2026-08-06T09:00:00Z"),
+    width: 1600,
+    height: 1200,
+    orientation: 1,
+    captureTime: "2026-08-05T18:30:00",
+    cameraMake: "FUJIFILM",
+    cameraModel: "X-T5",
+    lensModel: "XF 16-55mm F2.8",
+    exposureTime: "1/250",
+    aperture: 5.6,
+    iso: 200,
+    focalLength: 35,
+    fileStatus: "present",
+    scanStatus: "indexed",
+    analysisStatus: "completed",
+    errorMessage: null,
+    thumbnailAvailable: false,
+    brightness: 0.64,
+    contrast: 0.5,
+    toneLabel: null,
+    saturation: 0.72,
+    chroma: 0.68,
+    saturationLabel: null,
+    dominantColor: null,
+    dominantColorCategory: null,
+    colorPalette: null,
+    neutralRatio: 0.12,
+    dominantColorCoverage: 0.52,
+    semanticStatus: "completed",
+    semanticError: null,
+    semanticAnalyzedAt: null,
+    rating: 0,
+    colorLabel: null,
+    semanticLabels: [],
+    classification: emptyEffectiveClassification(),
+  };
 }
 
 beforeEach(() => {
@@ -87,6 +140,32 @@ describe("GroupedAssetGrid", () => {
       1,
       120,
     );
+  });
+
+  it("shows the query capture context on cards loaded inside a group", async () => {
+    const user = userEvent.setup();
+    const queryWithCameraFilter: AssetQuery = {
+      ...query,
+      sort: "file_name",
+      filter: {
+        ...query.filter,
+        captureMetadata: {
+          ...emptyCaptureMetadataFilter(),
+          camera: ["FUJIFILM X-T5"],
+        },
+      },
+    };
+    api.fetchAssetsInGroup.mockResolvedValueOnce({
+      items: [contextAsset()],
+      total: 1,
+      page: 1,
+      pageSize: 120,
+    });
+    renderGrid(0, queryWithCameraFilter);
+
+    await user.click(await screen.findByRole("button", { name: /展开分组：landscape/ }));
+    const value = await screen.findByText("FUJIFILM X-T5", { selector: ".asset-context-value" });
+    expect(value).toHaveAttribute("title", "相机：FUJIFILM X-T5");
   });
 
   it("clears the group-summary error after retry succeeds", async () => {

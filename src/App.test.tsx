@@ -3,6 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import App from "./App";
+import { createAssetQueryV1 } from "./query";
+import { SESSION_STORAGE_KEY, writePhotoSession } from "./session";
+import * as sessionApi from "./session";
 import { emptyEffectiveClassification } from "./types";
 import type {
   AssetListItem,
@@ -15,10 +18,17 @@ import type {
 
 const api = vi.hoisted(() => ({
   chooseLibraryFolder: vi.fn(),
+  chooseRelinkFolder: vi.fn(),
   isDesktopRuntime: vi.fn(() => false),
+  waitForCatalogReady: vi.fn().mockResolvedValue(undefined),
   fetchLibraries: vi.fn(),
   fetchAssets: vi.fn(),
+  fetchMatchingAssetIds: vi.fn(),
+  fetchSubjectCounts: vi.fn(),
+  applyBatchRating: vi.fn(),
+  fetchCaptureMetadataOptions: vi.fn(),
   fetchAssetMembership: vi.fn(),
+  fetchAssetPosition: vi.fn(),
   fetchAssetNeighbor: vi.fn(),
   fetchAssetGroups: vi.fn(),
   fetchAssetsInGroup: vi.fn(),
@@ -53,6 +63,7 @@ const api = vi.hoisted(() => ({
   fetchThumbnail: vi.fn(),
   fetchPreview: vi.fn(),
   removeLibrary: vi.fn(),
+  relinkLibrary: vi.fn(),
   setLibraryParent: vi.fn(),
   assignAssetToLibrary: vi.fn(),
   openLibraryInExplorer: vi.fn(),
@@ -238,7 +249,7 @@ function semanticRuntimeStatus(
     status,
     message,
     model: {
-      name: "SigLIP2-Base-Patch16-224",
+      name: "SigLIP2-SO400M-Patch14-384",
       version: "test",
       analysisVersion: "test",
       license: "Apache-2.0",
@@ -253,16 +264,27 @@ function semanticRuntimeStatus(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.isDesktopRuntime.mockReturnValue(false);
+  api.waitForCatalogReady.mockResolvedValue(undefined);
   window.localStorage.removeItem("photo-organizer-theme");
   window.localStorage.removeItem("photo-organizer-settings");
+  window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  window.localStorage.removeItem("photo-organizer-saved-filters-v1");
   progressListener = undefined;
   semanticProgressListener = undefined;
   semanticStatusListener = undefined;
   subjectStatusListener = undefined;
   api.chooseLibraryFolder.mockResolvedValue(null);
+  api.chooseRelinkFolder.mockResolvedValue(null);
+  api.relinkLibrary.mockReset();
   api.fetchLibraries.mockResolvedValue([]);
   api.fetchAssets.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 200 });
+  api.fetchMatchingAssetIds.mockResolvedValue(Array.from({ length: 10000 }, (_, index) => index + 1));
+  api.fetchSubjectCounts.mockResolvedValue([]);
+  api.applyBatchRating.mockResolvedValue(undefined);
+  api.fetchCaptureMetadataOptions.mockResolvedValue([]);
   api.fetchAssetMembership.mockResolvedValue(null);
+  api.fetchAssetPosition.mockResolvedValue(null);
   api.fetchAssetNeighbor.mockResolvedValue(null);
   api.fetchAssetGroups.mockResolvedValue({
     groups: [],
@@ -330,6 +352,8 @@ beforeEach(() => {
     selectedAdapterIndex: null,
     dedicatedGpuAvailable: false,
     recommendedAnalysisBatchSize: 8,
+    highCapacityBatchCeiling: 0,
+    adapterMemory: null,
     directml: {
       id: "directml",
       state: "not_configured",
@@ -355,7 +379,7 @@ beforeEach(() => {
     status: "ready",
     message: "ready",
     model: {
-      name: "SigLIP2-Base-Patch16-224",
+      name: "SigLIP2-SO400M-Patch14-384",
       version: "test",
       analysisVersion: "test",
       license: "Apache-2.0",
@@ -452,6 +476,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -478,24 +503,59 @@ it("suppresses the browser context menu outside editable controls", () => {
 });
 
 describe("PhotoOrganizer application shell", () => {
-  it("switches to the light theme and persists the day-mode choice", async () => {
+  it("waits for the desktop catalog before database reads while keeping settings usable", async () => {
+    let releaseReadiness: (() => void) | undefined;
+    api.isDesktopRuntime.mockReturnValue(true);
+    api.waitForCatalogReady.mockImplementation(
+      () => new Promise<void>((resolve) => (releaseReadiness = resolve)),
+    );
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+
+    render(<App />);
+
+    expect(await screen.findByText("正在准备本地图库")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "打开设置" })).toBeInTheDocument();
+    expect(api.waitForCatalogReady).toHaveBeenCalledTimes(1);
+    expect(api.fetchLibraries).not.toHaveBeenCalled();
+    expect(api.fetchAssets).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseReadiness?.();
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByRole("button", { name: asset.fileName })).toBeInTheDocument();
+    expect(api.fetchLibraries).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles themes from the rail and keeps the Settings preference in sync", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     const app = document.querySelector<HTMLElement>(".photo-app");
-    const settingsButton = await screen.findByRole("button", { name: "打开设置" });
+    const navigation = await screen.findByRole("navigation", { name: "工作区导航" });
+    const getThemeToggle = () =>
+      within(navigation).getByRole("button", { name: /切换到(?:白天|深色)模式/ });
     expect(app).not.toHaveClass("theme-light");
+    expect(getThemeToggle()).toHaveAccessibleName("切换到白天模式");
+    expect(getThemeToggle().querySelector("svg circle")).toBeInTheDocument();
 
-    await user.click(settingsButton);
-    const settings = screen.getByRole("dialog", { name: "设置" });
-    await user.click(within(settings).getByRole("radio", { name: "白天" }));
-
+    await user.click(getThemeToggle());
     expect(app).toHaveClass("theme-light");
     expect(window.localStorage.getItem("photo-organizer-theme")).toBe("light");
+    expect(getThemeToggle()).toHaveAccessibleName("切换到深色模式");
+    expect(getThemeToggle().querySelector("svg circle")).not.toBeInTheDocument();
+    expect(within(navigation).getByRole("button", { name: "打开设置" })).toBeInTheDocument();
+
+    await user.click(within(navigation).getByRole("button", { name: "打开设置" }));
+    const settings = screen.getByRole("dialog", { name: "设置" });
     expect(within(settings).getByRole("radio", { name: "白天" })).toBeChecked();
-    expect(
-      screen.queryByRole("button", { name: /切换到白天模式|切换到深色模式/ }),
-    ).not.toBeInTheDocument();
+
+    await user.click(within(settings).getByRole("radio", { name: "深色" }));
+    expect(app).not.toHaveClass("theme-light");
+    expect(window.localStorage.getItem("photo-organizer-theme")).toBe("dark");
+    expect(getThemeToggle()).toHaveAccessibleName("切换到白天模式");
   });
 
   it("keeps import and theme controls out of the top action group", async () => {
@@ -508,8 +568,9 @@ describe("PhotoOrganizer application shell", () => {
       within(actionGroup).queryByRole("button", { name: /白天|深色/ }),
     ).not.toBeInTheDocument();
     expect(within(actionGroup).queryByRole("button", { name: "打开设置" })).not.toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "工作区导航" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "打开设置" })).toBeInTheDocument();
+    const navigation = screen.getByRole("navigation", { name: "工作区导航" });
+    expect(within(navigation).getByRole("button", { name: /切换到白天模式/ })).toBeInTheDocument();
+    expect(within(navigation).getByRole("button", { name: "打开设置" })).toBeInTheDocument();
     expect(within(actionGroup).getAllByRole("button").at(-1)).toHaveTextContent("分析");
   });
 
@@ -519,92 +580,423 @@ describe("PhotoOrganizer application shell", () => {
     expect(screen.getAllByRole("button", { name: "选择照片文件夹" }).length).toBeGreaterThan(0);
   });
 
-  it("reserves the semantic filter count badge before a category is selected", async () => {
+  it("relinks an unavailable library only after confirming both paths", async () => {
+    const user = userEvent.setup();
+    const unavailable = { ...library, status: "unavailable" };
+    const newPath = "D:\\照片 归档\\图库";
+    const updated = { ...library, sourcePath: newPath, rootPath: newPath };
+    api.fetchLibraries.mockResolvedValue([unavailable]);
+    api.chooseRelinkFolder.mockResolvedValue(newPath);
+    api.relinkLibrary.mockResolvedValue(updated);
+    render(<App />);
+
+    const row = await screen.findByRole("button", { name: /位置不可用/ });
+    fireEvent.contextMenu(row);
+    await user.click(
+      within(screen.getByRole("menu")).getByRole("button", { name: "更改图库地址…" }),
+    );
+    let dialog = await screen.findByRole("dialog", { name: "更改图库地址" });
+    expect(within(dialog).getByText(library.sourcePath)).toBeInTheDocument();
+    expect(within(dialog).getByText(newPath)).toBeInTheDocument();
+    expect(api.relinkLibrary).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(api.relinkLibrary).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /图库菜单$/ }));
+    await user.click(
+      within(screen.getByRole("menu")).getByRole("button", { name: "更改图库地址…" }),
+    );
+    dialog = await screen.findByRole("dialog", { name: "更改图库地址" });
+    api.fetchLibraries.mockResolvedValue([updated]);
+    await user.click(within(dialog).getByRole("button", { name: "确认更改" }));
+    await waitFor(() =>
+      expect(api.relinkLibrary).toHaveBeenCalledWith(
+        library.id,
+        newPath,
+        library.sourcePath,
+        expect.any(Function),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "更改图库地址" })).not.toBeInTheDocument(),
+    );
+    expect(api.startLibraryScan).not.toHaveBeenCalled();
+    expect(api.rescanLibrary).not.toHaveBeenCalled();
+    expect(screen.getByText(library.name, { selector: ".nav-row span" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /位置不可用/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps the relink dialog open for errors and prevents duplicate submissions", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
-    api.fetchSemanticCatalog.mockResolvedValue([
-      {
-        id: "portrait",
-        displayName: "人像",
-        categoryGroup: "scene",
-        threshold: 0.2,
-        isPrimaryCategory: true,
-        taxonomyVersion: "photo-organizer-taxonomy-v2",
-      },
+    api.chooseRelinkFolder.mockResolvedValue("D:\\照片");
+    let rejectRelink!: (reason: Error) => void;
+    api.relinkLibrary.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectRelink = reject;
+      }),
+    );
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: /图库菜单$/ }));
+    await user.click(
+      within(screen.getByRole("menu")).getByRole("button", { name: "更改图库地址…" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "更改图库地址" });
+    await user.click(within(dialog).getByRole("button", { name: "确认更改" }));
+    expect(within(dialog).getByRole("status")).toHaveTextContent("正在校验");
+    act(() => api.relinkLibrary.mock.calls[0][3]({ verified: 100, total: 30000 }));
+    expect(within(dialog).getByRole("status")).toHaveTextContent("100 / 30000");
+    expect(within(dialog).getByRole("button", { name: "取消" })).toBeDisabled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(dialog).toBeInTheDocument();
+    await act(async () => rejectRelink(new Error("文件不匹配")));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("文件不匹配");
+    expect(api.relinkLibrary).toHaveBeenCalledOnce();
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+  });
+
+  it("confirms library reanalysis and preserves the existing library without importing", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /图库菜单$/ }));
+    let menu = screen.getByRole("menu");
+    await user.click(within(menu).getByRole("button", { name: "重新分析图库…" }));
+
+    let dialog = await screen.findByRole("dialog", { name: "重新分析图库" });
+    expect(dialog).toHaveClass("collection-action-dialog", "reanalyze-library-dialog");
+    expect(dialog.querySelectorAll(".reanalyze-library-dialog-copy")).toHaveLength(2);
+    expect(
+      within(dialog).getByText(/已有自动分析结果只会在新结果成功写入后逐张替换/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/失败或取消时保留先前有效结果/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/手动标签、星级、颜色标记、收藏/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/不会重新导入图片，也不会修改原图/)).toBeInTheDocument();
+    expect(api.startSemanticAnalysis).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(api.startSemanticAnalysis).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /图库菜单$/ }));
+    menu = screen.getByRole("menu");
+    await user.click(within(menu).getByRole("button", { name: "重新分析图库…" }));
+    dialog = screen.getByRole("dialog", { name: "重新分析图库" });
+    const cancelButton = within(dialog).getByRole("button", { name: "取消" });
+    await waitFor(() => expect(cancelButton).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "重新分析图库" })).not.toBeInTheDocument();
+    expect(api.startSemanticAnalysis).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /图库菜单$/ }));
+    menu = screen.getByRole("menu");
+    await user.click(within(menu).getByRole("button", { name: "重新分析图库…" }));
+    dialog = screen.getByRole("dialog", { name: "重新分析图库" });
+    await user.click(within(dialog).getByRole("button", { name: "重新分析" }));
+
+    await waitFor(() =>
+      expect(api.startSemanticAnalysis).toHaveBeenCalledWith(
+        library.id,
+        true,
+        expect.objectContaining({ batchSize: expect.any(Number) }),
+      ),
+    );
+    expect(api.rescanLibrary).not.toHaveBeenCalled();
+    expect(api.startLibraryScan).not.toHaveBeenCalled();
+  });
+
+  it("keeps the library menu inside the viewport and restores trigger focus on Escape", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    render(<App />);
+
+    const trigger = await screen.findByRole("button", { name: "中文 图库图库菜单" });
+    const libraryArea = trigger.closest<HTMLElement>(".sidebar-library-area");
+    expect(libraryArea).not.toBeNull();
+    const makeRect = (left: number, top: number, width: number, height: number) =>
+      ({
+        x: left,
+        y: top,
+        left,
+        top,
+        right: left + width,
+        bottom: top + height,
+        width,
+        height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    let triggerRect = makeRect(220, 650, 21, 23);
+    let libraryAreaRect = makeRect(0, 100, 270, 590);
+    vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => triggerRect);
+    vi.spyOn(libraryArea as HTMLElement, "getBoundingClientRect").mockImplementation(
+      () => libraryAreaRect,
+    );
+
+    await user.click(trigger);
+    let menu = await screen.findByRole("menu");
+    expect(menu.parentElement).toBe(document.querySelector(".photo-app"));
+    expect(libraryArea).not.toContainElement(menu);
+    expect(menu.style.top).toBe("396px");
+    expect(
+      Number.parseFloat(menu.style.top) + menu.querySelectorAll("button").length * 34 + 12,
+    ).toBeLessThan(window.innerHeight - 8);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+
+    triggerRect = makeRect(220, 20, 21, 23);
+    libraryAreaRect = makeRect(0, 0, 270, 400);
+    await user.keyboard("{Enter}");
+    menu = await screen.findByRole("menu");
+    await waitFor(() => expect(menu).toHaveStyle({ top: "47px" }));
+    expect(within(menu).getByRole("button", { name: "重新扫描" })).toHaveFocus();
+    expect(menu.querySelectorAll("button")).toHaveLength(7);
+  });
+
+  it("disables reanalysis for a source library with an overlapping active analysis job", async () => {
+    const user = userEvent.setup();
+    const childLibrary = {
+      ...library,
+      id: 8,
+      name: "子图库",
+      rootPath: "C:\\fixtures\\中文 图库\\子图库",
+      sourcePath: "C:\\fixtures\\中文 图库\\子图库",
+      sourceIdentityKey: "c:/fixtures/中文 图库/子图库",
+      parentLibraryId: library.id,
+    };
+    api.fetchLibraries.mockResolvedValue([library, childLibrary]);
+    render(<App />);
+    await waitFor(() => expect(semanticProgressListener).toBeDefined());
+
+    act(() => {
+      semanticProgressListener?.({
+        jobId: "semantic-active",
+        libraryId: library.id,
+        status: "running",
+        total: 2,
+        processed: 1,
+        completed: 1,
+        failed: 0,
+        skipped: 0,
+        currentAssetId: null,
+        currentPath: null,
+        executionBackend: "cpu",
+        modelName: "SigLIP2",
+        modelVersion: "test",
+        error: null,
+      });
+    });
+
+    await user.click(await screen.findByRole("button", { name: /子图库图库菜单$/ }));
+    expect(
+      within(screen.getByRole("menu")).getByRole("button", { name: "重新分析图库…" }),
+    ).toBeDisabled();
+  });
+
+  it("hides library reanalysis when no source path is registered", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([{ ...library, sourcePath: "" }]);
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: /图库菜单$/ }));
+    expect(
+      within(screen.getByRole("menu")).queryByRole("button", { name: "重新分析图库…" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps people subject filters available before the semantic catalog loads", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchSemanticCatalog.mockResolvedValue([]);
+    api.fetchSemanticGroups.mockResolvedValue([
+      { labelId: "single_person", displayName: "单人", categoryGroup: "subject", assetCount: 3 },
+    ]);
+    api.fetchSubjectCounts.mockResolvedValue([
+      { labelId: "single_person", displayName: "单人", categoryGroup: "subject", assetCount: 3 },
     ]);
     render(<App />);
 
-    const categoryButton = await screen.findByRole("button", { name: "人像" });
     const sidebar = screen.getByRole("complementary", { name: "图库与筛选" });
-    const categorySection = within(sidebar).getByText("拍摄题材").closest(".panel-section");
-    const countBadge = categorySection?.querySelector(".panel-section-heading small");
+    const subjectPanel = (await within(sidebar).findByText("主体")).closest(".panel-section");
+    const countBadge = subjectPanel?.querySelector(".panel-section-heading small");
+    const singlePersonButton = within(subjectPanel as HTMLElement).getByRole("button", {
+      name: /单人/,
+    });
 
     expect(countBadge).toHaveClass("is-placeholder");
-    await user.click(categoryButton);
+    expect(singlePersonButton).toHaveAttribute("aria-pressed", "false");
+    await user.click(singlePersonButton);
 
     expect(countBadge).not.toHaveClass("is-placeholder");
     expect(countBadge).toHaveTextContent("1");
+    expect(singlePersonButton).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(singlePersonButton).toHaveTextContent("3"));
   });
 
-  it("shows only active topics in the sidebar and reads the other count by effective id", async () => {
+  it("applies capture metadata to the gallery query and exposes a removable filter condition", async () => {
+    const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
-    api.fetchSemanticCatalog.mockResolvedValue(
-      [
-        ["photo_portrait", "人像"],
-        ["photo_landscape", "风光"],
-        ["photo_wildlife", "动物"],
-        ["photo_still_life", "静物特写"],
-        ["photo_other", "其他（含抽象）"],
-        ["photo_architecture", "建筑"],
-        ["photo_macro", "植物"],
-        ["photo_abstract", "抽象艺术"],
-      ].map(([id, displayName]) => ({
-        id,
-        displayName,
-        categoryGroup: "scene",
-        threshold: 0.2,
-        isPrimaryCategory: true,
-        taxonomyVersion: "current",
-      })),
-    );
-    api.fetchSemanticGroups.mockResolvedValue([
-      {
-        labelId: "photo_other",
-        displayName: "其他（含抽象）",
-        categoryGroup: "scene",
-        assetCount: 2,
-      },
-      {
-        labelId: "photo_abstract",
-        displayName: "抽象艺术",
-        categoryGroup: "scene",
-        assetCount: 5,
-      },
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 120 });
+    api.fetchCaptureMetadataOptions.mockResolvedValue([
+      { value: "Canon EOS R5", label: "Canon EOS R5", assetCount: 1 },
     ]);
     render(<App />);
 
     const sidebar = screen.getByRole("complementary", { name: "图库与筛选" });
-    const topicSection = await within(sidebar).findByText("拍摄题材");
-    const topicPanel = topicSection.closest(".panel-section");
-    const topicButtons = within(topicPanel as HTMLElement).getAllByRole("button");
+    const capturePanel = (await within(sidebar).findByText("拍摄参数")).closest(".panel-section");
+    await user.click(within(capturePanel as HTMLElement).getByRole("button", { name: /相机/ }));
+    await user.click(await screen.findByRole("button", { name: /Canon EOS R5/ }));
 
-    expect(topicButtons.map((button) => button.textContent?.replace(/\d+/g, "").trim())).toEqual([
-      "人像",
-      "风光",
-      "动物",
-      "静物特写",
-      "其他（含抽象）",
-    ]);
     await waitFor(() =>
-      expect(
-        within(topicPanel as HTMLElement).getByRole("button", { name: /其他（含抽象）/ }),
-      ).toHaveTextContent("2"),
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({
+            captureMetadata: expect.objectContaining({ camera: ["Canon EOS R5"] }),
+          }),
+        }),
+      ),
     );
-    expect(within(topicPanel as HTMLElement).queryByRole("button", { name: "建筑" })).toBeNull();
-    expect(within(topicPanel as HTMLElement).queryByRole("button", { name: "植物" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "筛选 1" }));
+    const filterDialog = screen.getByRole("dialog", { name: "当前条件" });
+    expect(filterDialog).toHaveTextContent("相机");
+    expect(filterDialog).toHaveTextContent("Canon EOS R5");
+
+    await user.click(
+      within(filterDialog).getByRole("button", {
+        name: "移除筛选条件：相机 Canon EOS R5",
+      }),
+    );
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({
+            captureMetadata: expect.objectContaining({ camera: [] }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it("filters all model-native subjects in one ordered two-column group", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchSemanticGroups.mockResolvedValue([
+      { labelId: "car", displayName: "汽车", categoryGroup: "subject", assetCount: 4 },
+      { labelId: "plant", displayName: "植物", categoryGroup: "subject", assetCount: 8 },
+    ]);
+    api.fetchSubjectCounts.mockResolvedValue([
+      { labelId: "car", displayName: "汽车", categoryGroup: "subject", assetCount: 4 },
+      { labelId: "plant", displayName: "植物", categoryGroup: "subject", assetCount: 8 },
+    ]);
+    const subjectLabels: Array<[string, string, string, boolean]> = [
+      ["photo_portrait", "人像", "scene", true],
+      ["single_person", "单人", "subject", false],
+      ["multiple_people", "多人", "subject", false],
+      ["cat", "猫", "subject", false],
+      ["dog", "狗", "subject", false],
+      ["bicycle", "自行车", "subject", false],
+      ["potted_plant", "花盆植物", "subject", false],
+      ["animal", "动物", "subject", false],
+      ["vehicle", "车辆", "subject", false],
+      ["food", "食物", "subject", false],
+      ["plant", "植物", "subject", false],
+    ];
+    api.fetchSemanticCatalog.mockResolvedValue(
+      subjectLabels.map(([id, displayName, categoryGroup, isPrimaryCategory]) => ({
+        id,
+        displayName,
+        categoryGroup,
+        threshold: 0.2,
+        isPrimaryCategory,
+        taxonomyVersion: "current",
+      })),
+    );
+    render(<App />);
+
+    const sidebar = screen.getByRole("complementary", { name: "图库与筛选" });
+    const subjectHeading = await within(sidebar).findByText("主体");
+    const subjectPanel = subjectHeading.closest(".panel-section") as HTMLElement;
+    const subjectGroup = within(subjectPanel).getByRole("group", { name: "按主体筛选" });
+
+    expect(within(sidebar).queryByText("拍摄题材")).not.toBeInTheDocument();
+    expect(within(subjectPanel).queryByRole("button", { name: "人像" })).not.toBeInTheDocument();
     expect(
-      within(topicPanel as HTMLElement).queryByRole("button", { name: "抽象艺术" }),
-    ).toBeNull();
+      within(subjectGroup)
+        .getAllByRole("button")
+        .map((button) => button.firstChild?.textContent?.trim()),
+    ).toEqual([
+      "单人",
+      "多人",
+      "猫",
+      "狗",
+      "鸟",
+      "其他动物",
+      "汽车",
+      "自行车",
+      "其他交通工具",
+      "美食",
+      "植物",
+      "未知",
+    ]);
+    expect(subjectPanel.querySelectorAll(".chip-grid")).toHaveLength(1);
+    expect(within(subjectPanel).queryByText("更多主体")).not.toBeInTheDocument();
+    const subjectButtons = within(subjectGroup).getAllByRole("button");
+    expect(subjectButtons.every((button) => button.classList.contains("filter-chip"))).toBe(true);
+    expect(subjectButtons.every((button) => button.getAttribute("aria-pressed") === "false")).toBe(
+      true,
+    );
+
+    const singlePersonButton = within(subjectGroup).getByRole("button", { name: "单人" });
+    const multiplePeopleButton = within(subjectGroup).getByRole("button", { name: "多人" });
+    await user.click(singlePersonButton);
+    await user.click(multiplePeopleButton);
+
+    const matchMode = within(subjectPanel).getByRole("group", { name: "主体标签匹配方式" });
+    expect(within(matchMode).getByRole("button", { name: "任一标签" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(singlePersonButton).toHaveAttribute("aria-pressed", "true");
+    expect(multiplePeopleButton).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(within(matchMode).getByRole("button", { name: "同时包含" }));
+    expect(within(matchMode).getByRole("button", { name: "同时包含" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const carButton = within(subjectGroup).getByRole("button", { name: /^汽车/ });
+    await user.click(carButton);
+    expect(carButton).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() => expect(carButton).toHaveTextContent("4"));
+
+    const plantButton = within(subjectGroup).getByRole("button", { name: /^植物/ });
+    await user.click(plantButton);
+    expect(plantButton).toHaveAttribute("aria-pressed", "true");
+    expect(plantButton).toHaveTextContent("8");
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({
+            auxiliaryTags: ["single_person", "multiple_people", "car", "plant"],
+          }),
+        }),
+      ),
+    );
+
+    const unknownButton = within(subjectGroup).getByRole("button", { name: "未知" });
+    await user.click(unknownButton);
+    expect(unknownButton).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({
+            auxiliaryTags: ["single_person", "multiple_people", "car", "plant", "subject_unknown"],
+          }),
+        }),
+      ),
+    );
   });
 
   it("keeps retired manual values readable without offering them as new choices", async () => {
@@ -1019,7 +1411,7 @@ describe("PhotoOrganizer application shell", () => {
     api.fetchSemanticStatus.mockResolvedValue({
       status: "ready",
       message: "ready",
-      model: { name: "SigLIP2-Base-Patch16-224", version: "test" },
+      model: { name: "SigLIP2-SO400M-Patch14-384", version: "test" },
       selectedBackend: "cpu",
     });
     let resolveStart: ((value: { jobId: string }) => void) | undefined;
@@ -1168,7 +1560,7 @@ describe("PhotoOrganizer application shell", () => {
     expect(within(dialog).getByText("不可用")).toBeInTheDocument();
     const gpuToggle = within(dialog).getByRole("checkbox", { name: "启用 GPU 加速" });
     expect(gpuToggle).toBeDisabled();
-    expect(within(dialog).getByRole("option", { name: "16（当前上限）" })).toBeDisabled();
+    expect(within(dialog).getByRole("option", { name: "16（自动降为 8）" })).toBeEnabled();
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "导入并行数" }), "1");
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "分析批大小" }), "8");
     await user.click(within(dialog).getByRole("tab", { name: /快捷键/ }));
@@ -1180,6 +1572,7 @@ describe("PhotoOrganizer application shell", () => {
     expect(doneButton).toHaveClass("settings-footer-action-primary");
     expect(within(dialog).getByRole("textbox", { name: "多图预览快捷键" })).toHaveValue("g");
     expect(within(dialog).getByRole("textbox", { name: "单图预览快捷键" })).toHaveValue("f");
+    expect(within(dialog).getByText("切换选择").parentElement).toHaveTextContent("空格");
     const ratingShortcut = within(dialog).getByRole("textbox", { name: "3 星快捷键" });
     await user.clear(ratingShortcut);
     await user.type(ratingShortcut, "q");
@@ -1212,7 +1605,7 @@ describe("PhotoOrganizer application shell", () => {
 
     const singleButton = await screen.findByRole("button", { name: "单图预览" });
     expect(singleButton).toHaveClass("is-active");
-    expect(document.querySelector(".single-workspace")).not.toBeNull();
+    await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
   });
 
   it("uses the saved grid density on the next mount", async () => {
@@ -1234,6 +1627,45 @@ describe("PhotoOrganizer application shell", () => {
     expect(document.querySelector(".grid-workspace-results")).toHaveStyle(
       "--grid-column-count: 10",
     );
+  });
+
+  it("orders the gallery toolbar and keeps its sort, view, filter, and analysis states connected", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const toolbar = await screen.findByRole("banner");
+    expect(
+      Array.from(
+        toolbar.querySelectorAll<HTMLElement>(".topbar-actions [data-toolbar-section]"),
+      ).map((section) => section.dataset.toolbarSection),
+    ).toEqual(["search", "sort", "view", "filter", "analysis"]);
+
+    expect(screen.getByRole("textbox", { name: "搜索图片" })).toBeInTheDocument();
+    const sortField = screen.getByRole("combobox", { name: "排序" });
+    await user.selectOptions(sortField, "color_saturation");
+    expect(sortField).toHaveValue("color_saturation");
+    expect(screen.getByRole("combobox", { name: "排序颜色" })).toBeInTheDocument();
+
+    const direction = screen.getByRole("button", { name: "切换排序方向" });
+    expect(direction).toHaveAttribute("title", "当前降序");
+    await user.click(direction);
+    expect(direction).toHaveAttribute("title", "当前升序");
+
+    const gridButton = screen.getByRole("button", { name: "网格视图" });
+    const singleButton = screen.getByRole("button", { name: "单图预览" });
+    expect(gridButton).toHaveAttribute("aria-pressed", "true");
+    await user.click(singleButton);
+    expect(singleButton).toHaveAttribute("aria-pressed", "true");
+    await user.click(gridButton);
+    expect(gridButton).toHaveAttribute("aria-pressed", "true");
+
+    const filterButton = screen.getByRole("button", { name: "筛选" });
+    await user.click(filterButton);
+    expect(filterButton).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("dialog", { name: "当前条件" })).toBeInTheDocument();
+
+    const analysisControls = screen.getByRole("group", { name: "图库操作" });
+    expect(within(analysisControls).getByRole("button", { name: "分析" })).toBeDisabled();
   });
 
   it("switches between grid and single preview with the view shortcuts", async () => {
@@ -1268,7 +1700,9 @@ describe("PhotoOrganizer application shell", () => {
     await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
     await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(viewAsset.id, "original"));
     expect(await screen.findByAltText(viewAsset.fileName)).toHaveAttribute("src", originalSource);
-    expect(api.fetchPreview).not.toHaveBeenCalledWith(viewSecondAsset.id, "original");
+    await waitFor(() =>
+      expect(api.fetchPreview).toHaveBeenCalledWith(viewSecondAsset.id, "original"),
+    );
     expect(singleButton).toHaveClass("is-active");
     expect(gridButton).not.toHaveClass("is-active");
 
@@ -1276,6 +1710,431 @@ describe("PhotoOrganizer application shell", () => {
     await waitFor(() => expect(screen.getByLabelText("图片网格")).toBeInTheDocument());
     expect(gridButton).toHaveClass("is-active");
     expect(singleButton).not.toHaveClass("is-active");
+  });
+
+  it("reuses a prefetched adjacent original on filmstrip navigation", async () => {
+    const user = userEvent.setup();
+    const previewAssets = [asset, secondAsset];
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: previewAssets,
+      total: previewAssets.length,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchPreview.mockImplementation((assetId: number, tier: string) =>
+      Promise.resolve(`data:image/jpeg;base64,${tier}-${assetId}`),
+    );
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: asset.fileName }));
+    fireEvent.keyDown(window, { key: "f" });
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(secondAsset.id, "original"));
+    expect(
+      api.fetchPreview.mock.calls.filter(
+        (call) => call[0] === secondAsset.id && call[1] === "original",
+      ),
+    ).toHaveLength(1);
+
+    await user.click(within(filmstrip).getByRole("button", { name: secondAsset.fileName }));
+    await waitFor(() =>
+      expect(screen.getByAltText(secondAsset.fileName)).toHaveAttribute(
+        "src",
+        `data:image/jpeg;base64,original-${secondAsset.id}`,
+      ),
+    );
+    expect(
+      api.fetchPreview.mock.calls.filter(
+        (call) => call[0] === secondAsset.id && call[1] === "original",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("returns to the grid at the photo on screen across every single-preview route", async () => {
+    const user = userEvent.setup();
+    const previewAssets = Array.from({ length: 24 }, (_, index) => ({
+      ...asset,
+      id: 7_200 + index,
+      fileName: `深网格-${index}.png`,
+      relativePath: `深网格-${index}.png`,
+      absolutePath: `C:\\fixtures\\中文 图库\\深网格-${index}.png`,
+    }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: previewAssets,
+      total: previewAssets.length,
+      page: 1,
+      pageSize: 200,
+    });
+    render(<App />);
+
+    const firstCard = await screen.findByRole("button", { name: previewAssets[0].fileName });
+    await user.click(firstCard);
+    await user.click(screen.getByRole("button", { name: `选择 ${previewAssets[0].fileName}` }));
+    const gridResults = document.querySelector<HTMLElement>(".grid-workspace-results");
+    expect(gridResults).not.toBeNull();
+    if (!gridResults) throw new Error("grid results are missing");
+    Object.defineProperties(gridResults, {
+      clientHeight: {
+        configurable: true,
+        get: () => (gridResults.closest(".grid-workspace-shell")?.hasAttribute("hidden") ? 0 : 600),
+      },
+      clientWidth: {
+        configurable: true,
+        get: () =>
+          gridResults.closest(".grid-workspace-shell")?.hasAttribute("hidden") ? 0 : 1_000,
+      },
+      scrollHeight: {
+        configurable: true,
+        get: () =>
+          gridResults.closest(".grid-workspace-shell")?.hasAttribute("hidden") ? 0 : 4_000,
+      },
+      scrollTop: { configurable: true, writable: true, value: 300 },
+    });
+    fireEvent.scroll(gridResults);
+
+    // Mirrors VirtualAssetGrid's layoutFor() and its scrollToIndex effect: the
+    // grid centers the row of the photo that was on screen.
+    const expectedScrollTopFor = (index: number) => {
+      const columns = Number(gridResults.style.getPropertyValue("--grid-column-count")) || 1;
+      const contentWidth = 1_000 - 2 * 10;
+      const cardWidth = Math.max(1, (contentWidth - 10 * (columns - 1)) / columns);
+      const cardHeight = cardWidth * 0.75 + 46 + 2;
+      const rowPitch = cardHeight + 10;
+      const row = Math.floor(Math.max(0, Math.min(previewAssets.length - 1, index)) / columns);
+      return Math.max(0, Math.min(4_000, 10 + row * rowPitch - 600 / 2));
+    };
+
+    const expectGridAt = async (index: number) => {
+      await waitFor(() => {
+        expect(document.querySelector(".grid-workspace-results")).toBe(gridResults);
+        expect(document.querySelector(".grid-workspace-shell")).not.toHaveAttribute("hidden");
+      });
+      await waitFor(() =>
+        expect(gridResults.scrollTop).toBeCloseTo(expectedScrollTopFor(index), 4),
+      );
+      expect(document.querySelector(".selection-count")).toHaveTextContent("已选择 1 张");
+    };
+
+    await user.click(screen.getByRole("button", { name: "单图预览" }));
+    expect(document.querySelector(".grid-workspace-shell")).toHaveAttribute("hidden");
+    const spacer = document.querySelector<HTMLElement>(".virtual-asset-grid");
+    expect(spacer?.style.height).toBeTruthy();
+    const preservedSpacerHeight = spacer?.style.height;
+    await waitFor(() => expect(spacer?.style.height).toBe(preservedSpacerHeight));
+    fireEvent.keyDown(window, { key: "g" });
+    await expectGridAt(0);
+
+    // Paging deep into the filmstrip and coming back must land further down.
+    fireEvent.keyDown(window, { key: "f" });
+    await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
+    for (let step = 0; step < 20; step += 1) {
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+    }
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: previewAssets[20].fileName })).toBeInTheDocument(),
+    );
+    fireEvent.keyDown(window, { key: "g" });
+    await expectGridAt(20);
+
+    const activeCard = await screen.findByRole("button", { name: previewAssets[0].fileName });
+    await user.click(activeCard);
+    fireEvent.keyDown(activeCard, { key: "Enter" });
+    await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
+    fireEvent.keyDown(window, { key: "Escape" });
+    await expectGridAt(0);
+
+    fireEvent.doubleClick(await screen.findByRole("button", { name: previewAssets[0].fileName }));
+    await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
+    await user.click(screen.getByRole("button", { name: "网格视图" }));
+    await expectGridAt(0);
+  });
+
+  it("starts changed preview queries at the top of their new grid", async () => {
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, secondAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    const previousResults = document.querySelector<HTMLElement>(".grid-workspace-results");
+    expect(previousResults).not.toBeNull();
+    if (!previousResults) throw new Error("grid results are missing");
+    Object.defineProperties(previousResults, {
+      clientHeight: { configurable: true, value: 600 },
+      scrollHeight: { configurable: true, value: 2_400 },
+      scrollTop: { configurable: true, writable: true, value: 720 },
+    });
+    fireEvent.scroll(previousResults);
+
+    fireEvent.keyDown(window, { key: "f" });
+    await waitFor(() => expect(document.querySelector(".single-workspace")).not.toBeNull());
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "brightness" } });
+    fireEvent.keyDown(window, { key: "g" });
+
+    await waitFor(() => {
+      const currentResults = document.querySelector<HTMLElement>(".grid-workspace-results");
+      expect(currentResults).not.toBe(previousResults);
+      expect(currentResults?.scrollTop).toBe(0);
+    });
+  });
+
+  it("uses Space for the active or focused grid photo without changing the active photo", async () => {
+    const user = userEvent.setup();
+    const tileAsset: AssetListItem = {
+      ...asset,
+      id: 1811,
+      classification: {
+        ...emptyEffectiveClassification(),
+        primaryCategory: {
+          auto: "photo_other",
+          manual: null,
+          effective: "photo_other",
+          source: "auto",
+        },
+        auxiliaryTags: {
+          auto: ["cat", "dog", "vehicle"],
+          manualAdditions: [],
+          manualRemovals: [],
+          effective: ["cat", "dog", "vehicle"],
+          source: "auto",
+        },
+      },
+    };
+    const focusedAsset = { ...secondAsset, id: 1812 };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [tileAsset, focusedAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "file_name" } });
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sort: "file_name" }),
+      ),
+    );
+
+    const firstCard = await screen.findByRole("button", { name: tileAsset.fileName });
+    const secondCard = screen.getByRole("button", { name: focusedAsset.fileName });
+    expect(firstCard).toHaveAttribute("aria-keyshortcuts", "Space");
+    expect(within(firstCard).queryByText(/亮度|对比度|饱和度/)).not.toBeInTheDocument();
+    expect(within(firstCard).queryByText("其他（含抽象）")).not.toBeInTheDocument();
+    expect(within(firstCard).getByText("猫")).toBeInTheDocument();
+    expect(within(firstCard).getByText("狗")).toBeInTheDocument();
+    expect(within(firstCard).queryByText("车辆")).not.toBeInTheDocument();
+    expect(firstCard.querySelector(".asset-metrics")).toBeNull();
+    expect(firstCard.querySelector(".asset-color-palette")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `选择 ${tileAsset.fileName}` })).toHaveAttribute(
+      "title",
+      "选择（空格）",
+    );
+
+    await user.click(firstCard);
+
+    const bodySpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+    });
+    act(() => document.body.dispatchEvent(bodySpace));
+    expect(bodySpace.defaultPrevented).toBe(true);
+    expect(
+      await screen.findByRole("button", { name: `取消选择 ${tileAsset.fileName}` }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    secondCard.focus();
+    const focusedSpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+    });
+    act(() => secondCard.dispatchEvent(focusedSpace));
+    expect(focusedSpace.defaultPrevented).toBe(true);
+    expect(
+      await screen.findByRole("button", { name: `取消选择 ${focusedAsset.fileName}` }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(firstCard).toHaveAttribute("aria-current", "true");
+    expect(secondCard).not.toHaveAttribute("aria-current", "true");
+
+    const repeatedSpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+      repeat: true,
+    });
+    act(() => secondCard.dispatchEvent(repeatedSpace));
+    expect(repeatedSpace.defaultPrevented).toBe(true);
+    expect(await screen.findByText("已选择 2 张")).toBeInTheDocument();
+  });
+
+  it("preserves batch selection while opening and paging single preview", async () => {
+    const user = userEvent.setup();
+    const thirdAsset = { ...asset, id: 14, fileName: "第三张.png" };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset, thirdAsset], total: 3, page: 1, pageSize: 200 });
+    render(<App />);
+    const first = await screen.findByRole("button", { name: asset.fileName });
+    const second = screen.getByRole("button", { name: secondAsset.fileName });
+    fireEvent.keyDown(first, { key: " " });
+    fireEvent.keyDown(second, { key: " " });
+    expect(await screen.findByText("已选择 2 张")).toBeInTheDocument();
+    await user.click(first);
+    fireEvent.keyDown(first, { key: "f" });
+    await screen.findByLabelText("胶片栏");
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await screen.findByRole("heading", { name: secondAsset.fileName });
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await screen.findByRole("heading", { name: thirdAsset.fileName });
+    fireEvent.keyDown(window, { key: "f" });
+    expect(screen.getByText("已选择 2 张")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "3" });
+    const dialog = await screen.findByRole("dialog", { name: "确认批量评分" });
+    expect(dialog).toHaveTextContent("2 张");
+    expect(dialog).toHaveTextContent("3 星");
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(api.applyBatchRating).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "3" });
+    await user.click(within(await screen.findByRole("dialog", { name: "确认批量评分" })).getByRole("button", { name: "确认评分" }));
+    await waitFor(() => expect(api.applyBatchRating).toHaveBeenCalledWith([asset.id, secondAsset.id], { rating: 3 }));
+  });
+
+  it("focuses filmstrip photos without changing selection and toggles only the focused photo", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 });
+    render(<App />);
+    const first = await screen.findByRole("button", { name: asset.fileName });
+    fireEvent.keyDown(first, { key: " " });
+    await user.dblClick(first);
+    const strip = await screen.findByLabelText("胶片栏");
+    const firstTile = within(strip).getByRole("button", { name: asset.fileName });
+    const secondTile = within(strip).getByRole("button", { name: secondAsset.fileName });
+    await user.click(secondTile);
+    expect(secondTile).toHaveAttribute("aria-current", "true");
+    expect(firstTile).toHaveAttribute("aria-pressed", "true");
+    expect(secondTile).toHaveAttribute("aria-pressed", "false");
+    fireEvent.keyDown(secondTile, { key: " " });
+    expect(secondTile).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("已选择 2 张")).toBeInTheDocument();
+    fireEvent.keyDown(secondTile, { key: " ", repeat: true });
+    expect(secondTile).toHaveAttribute("aria-pressed", "true");
+    secondTile.focus();
+    fireEvent.keyDown(secondTile, { key: "ArrowLeft" });
+    await waitFor(() => expect(firstTile).toHaveAttribute("aria-current", "true"));
+    expect(document.querySelector(".single-workspace")).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: " " });
+    expect(firstTile).toHaveAttribute("aria-pressed", "false");
+    expect(secondTile).toHaveAttribute("aria-pressed", "true");
+  });
+  it("keeps Space native on selection controls and inactive outside the library", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    const selectionButton = screen.getByRole("button", { name: `选择 ${asset.fileName}` });
+    selectionButton.focus();
+    const controlSpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+    });
+    act(() => selectionButton.dispatchEvent(controlSpace));
+    expect(controlSpace.defaultPrevented).toBe(false);
+    expect(selectionButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(selectionButton);
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const searchInput = screen.getByRole("textbox", { name: "搜索图片" });
+    searchInput.focus();
+    const inputSpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+    });
+    act(() => searchInput.dispatchEvent(inputSpace));
+    expect(inputSpace.defaultPrevented).toBe(false);
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    await user.click(screen.getByRole("button", { name: "打开设置" }));
+    const settings = screen.getByRole("dialog", { name: "设置" });
+    const dialogSpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+    });
+    act(() => settings.dispatchEvent(dialogSpace));
+    expect(dialogSpace.defaultPrevented).toBe(false);
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await user.click(within(settings).getByRole("button", { name: "完成" }));
+
+    await user.click(screen.getByRole("button", { name: "整理预览" }));
+    const organizationSpace = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: " ",
+    });
+    act(() => document.body.dispatchEvent(organizationSpace));
+    expect(organizationSpace.defaultPrevented).toBe(false);
+    expect(screen.getByRole("radio", { name: "只复制已选图片 1" })).toBeChecked();
+  });
+
+  it("renders four compact file facts and omits an empty shooting-information section", async () => {
+    const user = userEvent.setup();
+    const metadataAsset: AssetListItem = {
+      ...asset,
+      id: 1831,
+      captureTime: null,
+      cameraMake: null,
+      cameraModel: null,
+      lensModel: null,
+      exposureTime: null,
+      aperture: null,
+      iso: null,
+      focalLength: null,
+      width: null,
+      height: null,
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [metadataAsset],
+      total: 1,
+      page: 1,
+      pageSize: 200,
+    });
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: metadataAsset.fileName }));
+    const details = await screen.findByRole("complementary", { name: "图片详情" });
+    const fileFacts = details.querySelector<HTMLElement>(".file-property-list");
+    expect(fileFacts).not.toBeNull();
+    expect(fileFacts?.querySelectorAll("dt")).toHaveLength(4);
+    expect(within(fileFacts as HTMLElement).getByText("格式")).toBeInTheDocument();
+    expect(within(fileFacts as HTMLElement).getByText("尺寸")).toBeInTheDocument();
+    expect(within(fileFacts as HTMLElement).getByText("大小")).toBeInTheDocument();
+    expect(within(fileFacts as HTMLElement).getByText("拍摄时间")).toBeInTheDocument();
+    expect(within(fileFacts as HTMLElement).getByText("暂无")).toBeInTheDocument();
+    expect(within(details).queryByText("拍摄信息")).not.toBeInTheDocument();
+    expect(within(details).getByText("影调与色彩")).toBeInTheDocument();
   });
 
   it("opens single preview when a focused gallery card receives Enter", async () => {
@@ -1421,7 +2280,7 @@ describe("PhotoOrganizer application shell", () => {
       status: "ready",
       message: "ready",
       model: {
-        name: "SigLIP2-Base-Patch16-224",
+        name: "SigLIP2-SO400M-Patch14-384",
         version: "test",
         analysisVersion: "test",
         license: "Apache-2.0",
@@ -1597,6 +2456,12 @@ describe("PhotoOrganizer application shell", () => {
 
   it("re-prepares for a GPU setting changed while CPU preparation is in flight", async () => {
     const user = userEvent.setup();
+    // Version 2 settings keep an explicit `false` as a user choice, so this
+    // test starts from CPU and turns GPU acceleration on mid-flight.
+    window.localStorage.setItem(
+      "photo-organizer-settings",
+      JSON.stringify({ settingsVersion: 2, gpuAccelerationEnabled: false }),
+    );
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchGpuCapabilities.mockResolvedValue({
       status: "ready",
@@ -1605,6 +2470,8 @@ describe("PhotoOrganizer application shell", () => {
       selectedAdapterIndex: 0,
       dedicatedGpuAvailable: true,
       recommendedAnalysisBatchSize: 8,
+      highCapacityBatchCeiling: 0,
+      adapterMemory: null,
       directml: { id: "directml", state: "ready", message: "ready" },
     });
     let resolveCpuPreparation: ((status: SemanticRuntimeStatus) => void) | undefined;
@@ -1645,6 +2512,10 @@ describe("PhotoOrganizer application shell", () => {
 
   it("defers GPU preparation after cancellation until the next explicit analysis", async () => {
     const user = userEvent.setup();
+    window.localStorage.setItem(
+      "photo-organizer-settings",
+      JSON.stringify({ settingsVersion: 2, gpuAccelerationEnabled: false }),
+    );
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchSemanticStatus.mockResolvedValue(semanticRuntimeStatus("ready", "cpu"));
     api.fetchGpuCapabilities.mockResolvedValue({
@@ -1654,6 +2525,8 @@ describe("PhotoOrganizer application shell", () => {
       selectedAdapterIndex: 0,
       dedicatedGpuAvailable: true,
       recommendedAnalysisBatchSize: 8,
+      highCapacityBatchCeiling: 0,
+      adapterMemory: null,
       directml: { id: "directml", state: "ready", message: "ready" },
     });
     api.prepareSemanticModel.mockResolvedValue(semanticRuntimeStatus("ready", "direct_ml"));
@@ -1757,6 +2630,8 @@ describe("PhotoOrganizer application shell", () => {
       selectedAdapterIndex: 0,
       dedicatedGpuAvailable: true,
       recommendedAnalysisBatchSize: 8,
+      highCapacityBatchCeiling: 0,
+      adapterMemory: null,
       directml: { id: "directml", state: "ready", message: "ready" },
     });
     api.prepareSemanticModel.mockImplementation((_modelId: string, backend: string) =>
@@ -2250,6 +3125,140 @@ describe("PhotoOrganizer application shell", () => {
     expect(document.querySelector(".zoom-stage .preview-image")).toBeNull();
   });
 
+  it("keeps the preview image element when the source tier changes", async () => {
+    const screenSource = "data:image/jpeg;base64,c2NyZWVuLTEy";
+    const originalSource = "data:image/jpeg;base64,b3JpZ2luYWwtMTI=";
+    let resolveOriginal: ((source: string) => void) | undefined;
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset],
+      total: 1,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchPreview.mockImplementation((_assetId: number, tier: string) => {
+      if (tier === "original") {
+        return new Promise<string>((resolve) => {
+          resolveOriginal = resolve;
+        });
+      }
+      return Promise.resolve(screenSource);
+    });
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    fireEvent.keyDown(window, { key: "f" });
+    await waitFor(() =>
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", screenSource),
+    );
+
+    const previewImage = screen.getByAltText(asset.fileName);
+
+    await act(async () => {
+      resolveOriginal?.(originalSource);
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(screen.getByAltText(asset.fileName)).toHaveAttribute("src", originalSource),
+    );
+    // Promoting the tier must only swap `src`: a freshly created node paints one
+    // frame of the pre-decoded original at its own size before the box settles.
+    expect(screen.getByAltText(asset.fileName)).toBe(previewImage);
+  });
+
+  it("keeps the placeholder in the preview box while a new asset loads", async () => {
+    const user = userEvent.setup();
+    // thumbnailSource keeps module-level thumbnail/preview caches keyed by asset
+    // id, and they survive between tests in this file. Reusing the shared
+    // fixtures would let an earlier test pre-fill them, so the placeholder this
+    // test asserts on would never be needed. Use ids no other test touches.
+    const placeholderFirst: AssetListItem = {
+      ...asset,
+      id: 9101,
+      absolutePath: "C:\\fixtures\\中文 图库\\占位首图.png",
+      relativePath: "占位首图.png",
+      fileName: "占位首图.png",
+    };
+    const placeholderSecond: AssetListItem = {
+      ...asset,
+      id: 9102,
+      absolutePath: "C:\\fixtures\\中文 图库\\占位次图.png",
+      relativePath: "占位次图.png",
+      fileName: "占位次图.png",
+    };
+    const pendingThumbnails = new Map<number, (source: string) => void>();
+    const pendingPreviews = new Map<string, (source: string) => void>();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [placeholderFirst, placeholderSecond],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchThumbnail.mockImplementation(
+      (assetId: number) =>
+        new Promise<string>((resolve) => {
+          pendingThumbnails.set(assetId, resolve);
+        }),
+    );
+    api.fetchPreview.mockImplementation(
+      (assetId: number, tier: string) =>
+        new Promise<string>((resolve) => {
+          pendingPreviews.set(`${assetId}:${tier}`, resolve);
+        }),
+    );
+    render(<App />);
+
+    await screen.findByRole("button", { name: placeholderFirst.fileName });
+    fireEvent.keyDown(window, { key: "f" });
+
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList?.contains("zoom-stage")) {
+        return {
+          x: 0,
+          y: 0,
+          left: 0,
+          top: 0,
+          right: 1600,
+          bottom: 1000,
+          width: 1600,
+          height: 1000,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+
+    await act(async () => {
+      pendingThumbnails.get(placeholderFirst.id)?.("data:image/jpeg;base64,THUMB12");
+      await Promise.resolve();
+    });
+    expect(screen.getByAltText(placeholderFirst.fileName)).toBeInTheDocument();
+
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    await user.click(within(filmstrip).getByRole("button", { name: placeholderSecond.fileName }));
+
+    // No source has arrived for the new asset yet.  The placeholder must already
+    // occupy the preview box, otherwise the stage-filling thumbnail makes the
+    // preview jump up to the stage and back down to the fit size.
+    const fallback = document.querySelector(".preview-thumbnail-fallback");
+    expect(fallback).not.toBeNull();
+    const fallbackStyle = fallback?.getAttribute("style");
+    expect(fallbackStyle).toContain("width:");
+
+    await act(async () => {
+      pendingThumbnails.get(placeholderSecond.id)?.("data:image/jpeg;base64,THUMB13");
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".preview-thumbnail-fallback")).toBeNull();
+    expect(screen.getByAltText(placeholderSecond.fileName).getAttribute("style")).toBe(
+      fallbackStyle,
+    );
+  });
+
   it("preserves an explicit selection or query scope through organization preview and back", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
@@ -2321,6 +3330,171 @@ describe("PhotoOrganizer application shell", () => {
     expect(api.addAssetsToCollections).toHaveBeenCalledWith([3], [asset.id]);
     expect(screen.getByRole("button", { name: "清除选择" })).toBeInTheDocument();
   });
+
+  it("right-click collection actions target an unselected thumbnail and preserve selection", async () => {
+    const user = userEvent.setup();
+    const collection = {
+      id: 3,
+      name: "旅行",
+      description: "",
+      createdAt: "2026-08-06T10:00:00Z",
+      updatedAt: "2026-08-06T10:00:00Z",
+      assetCount: 0,
+      parentCollectionId: null,
+      collectionKind: "manual" as const,
+      systemKey: null,
+      displayOrder: 1,
+    };
+    const contextAsset = { ...asset, id: 13, fileName: "未选中.png", relativePath: "未选中.png" };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, contextAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchCollections.mockResolvedValue([collection]);
+    api.addAssetsToCollections.mockResolvedValue([collection]);
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    await user.click(screen.getByRole("button", { name: `选择 ${asset.fileName}` }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: contextAsset.fileName }), {
+      clientX: 100,
+      clientY: 100,
+    });
+    const menu = screen.getByRole("menu", { name: "图片操作" });
+    expect(within(menu).queryByRole("menuitem", { name: "清除选择" })).not.toBeInTheDocument();
+    await user.click(within(menu).getByRole("menuitem", { name: "加入收藏" }));
+
+    const dialog = screen.getByRole("dialog", { name: "加入收藏" });
+    await user.click(within(dialog).getByRole("checkbox", { name: /旅行/ }));
+    await user.click(within(dialog).getByRole("button", { name: "确定" }));
+
+    expect(api.addAssetsToCollections).toHaveBeenCalledWith([collection.id], [contextAsset.id]);
+    expect(screen.getByRole("button", { name: "取消选择 晚霞.png" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("right-click remove acts only on its thumbnail inside an eligible collection", async () => {
+    const user = userEvent.setup();
+    const collection = {
+      id: 3,
+      name: "旅行",
+      description: "",
+      createdAt: "2026-08-06T10:00:00Z",
+      updatedAt: "2026-08-06T10:00:00Z",
+      assetCount: 2,
+      parentCollectionId: null,
+      collectionKind: "manual" as const,
+      systemKey: null,
+      displayOrder: 1,
+    };
+    const contextAsset = { ...asset, id: 13, fileName: "未选中.png", relativePath: "未选中.png" };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, contextAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchCollections.mockResolvedValue([collection]);
+    api.fetchBrowseNodes.mockResolvedValue([
+      { kind: "collection", collection, children: [] },
+      { kind: "source", library, children: [] },
+    ]);
+    render(<App />);
+
+    await screen.findByTitle(collection.name);
+    await user.click(screen.getByTitle(collection.name));
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({ collectionId: collection.id }),
+        }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: `选择 ${asset.fileName}` }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: contextAsset.fileName }), {
+      clientX: 100,
+      clientY: 100,
+    });
+    const menu = screen.getByRole("menu", { name: "图片操作" });
+    await user.click(within(menu).getByRole("menuitem", { name: "移出收藏" }));
+
+    await waitFor(() =>
+      expect(api.removeAssetsFromCollection).toHaveBeenCalledWith(collection.id, [contextAsset.id]),
+    );
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("keeps user-created libraries visible when the semantic group query fails", async () => {
+    const collection = {
+      id: 3,
+      name: "旅行",
+      description: "",
+      createdAt: "2026-08-06T10:00:00Z",
+      updatedAt: "2026-08-06T10:00:00Z",
+      assetCount: 2,
+      parentCollectionId: null,
+      collectionKind: "manual" as const,
+      systemKey: null,
+      displayOrder: 1,
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset],
+      total: 1,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchCollections.mockResolvedValue([collection]);
+    api.fetchBrowseNodes.mockResolvedValue([
+      { kind: "collection", collection, children: [] },
+      { kind: "source", library, children: [] },
+    ]);
+    // The grouping query is unrelated to the library tree and must never be able
+    // to hide it.
+    api.fetchSemanticGroups.mockRejectedValue(new Error("semantic groups unavailable"));
+
+    render(<App />);
+
+    expect(await screen.findByTitle(collection.name)).toBeInTheDocument();
+  });
+
+  it("falls back to the collection list when the browse tree request fails", async () => {
+    const collection = {
+      id: 4,
+      name: "情侣相册",
+      description: "",
+      createdAt: "2026-08-06T10:00:00Z",
+      updatedAt: "2026-08-06T10:00:00Z",
+      assetCount: 0,
+      parentCollectionId: null,
+      collectionKind: "manual" as const,
+      systemKey: null,
+      displayOrder: 1,
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset],
+      total: 1,
+      page: 1,
+      pageSize: 200,
+    });
+    api.fetchCollections.mockResolvedValue([collection]);
+    api.fetchBrowseNodes.mockRejectedValue(new Error("browse tree unavailable"));
+
+    render(<App />);
+
+    expect(await screen.findByTitle(collection.name)).toBeInTheDocument();
+  });
+
   it("keeps the current selection while focusing a search result in the detail panel", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
@@ -2558,11 +3732,20 @@ describe("PhotoOrganizer application shell", () => {
 
     await screen.findByRole("button", { name: "晚霞.png" });
     expect(screen.getByText("影调与颜色")).toBeInTheDocument();
+    expect(screen.getByText("影调范围")).toBeInTheDocument();
     expect(screen.queryByText("来源")).not.toBeInTheDocument();
     const sidebarFilterArea = document.querySelector(".sidebar-filter-area");
     expect(sidebarFilterArea?.firstElementChild).toHaveClass("sidebar-tone-color-section");
     expect(sidebarFilterArea?.querySelector(".sidebar-source-section")).toBeNull();
-    expect(screen.getAllByText("0% — 100%")).toHaveLength(2);
+    expect(screen.queryByText("亮度 / 饱和度")).not.toBeInTheDocument();
+    expect(screen.queryByText("0% — 100%")).not.toBeInTheDocument();
+    expect(screen.getByText("最暗")).toBeInTheDocument();
+    expect(screen.getByText("最亮")).toBeInTheDocument();
+    expect(screen.getByText("近灰阶")).toBeInTheDocument();
+    expect(screen.getByText("高彩")).toBeInTheDocument();
+
+    // The native inputs live behind the 自定义 calendar, so open it first.
+    fireEvent.click(screen.getByRole("button", { name: "自定义" }));
 
     act(() => {
       fireEvent.change(screen.getByRole("slider", { name: "亮度最低百分比" }), {
@@ -2585,6 +3768,63 @@ describe("PhotoOrganizer application shell", () => {
         }),
       ),
     );
+    expect(screen.queryByText(/当前显示：/)).not.toBeInTheDocument();
+  });
+
+  it("picks a capture-date range by clicking days in the sidebar calendar", async () => {
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    render(<App />);
+
+    await screen.findByRole("button", { name: "晚霞.png" });
+    fireEvent.click(screen.getByRole("button", { name: "自定义" }));
+
+    // The calendar follows whatever range is already applied.
+    fireEvent.change(screen.getByLabelText("拍摄日期开始"), {
+      target: { value: "2026-03-01" },
+    });
+    await waitFor(() => expect(screen.getByText("2026年3月")).toBeInTheDocument());
+    expect(screen.getByText("再点一天作为结束日期")).toBeInTheDocument();
+
+    // With a start and no end, a later day closes the range.
+    fireEvent.click(screen.getByRole("button", { name: "2026年3月10日" }));
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({
+            capturedFrom: "2026-03-01",
+            capturedTo: "2026-03-10",
+          }),
+        }),
+      ),
+    );
+    expect(screen.getByText("2026/03/01 — 2026/03/10")).toBeInTheDocument();
+
+    // A complete range makes the next click a brand new start.
+    fireEvent.click(screen.getByRole("button", { name: "2026年3月5日" }));
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({ capturedFrom: "2026-03-05", capturedTo: null }),
+        }),
+      ),
+    );
+    expect(screen.getByRole("button", { name: "自定义" })).toHaveClass("is-active");
+
+    // A preset takes the range back and unmarks 自定义.
+    fireEvent.click(screen.getByRole("button", { name: "今天" }));
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({
+            capturedFrom: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+            capturedTo: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          }),
+        }),
+      ),
+    );
+    expect(screen.getByRole("button", { name: "今天" })).toHaveClass("is-active");
+    expect(screen.getByRole("button", { name: "自定义" })).not.toHaveClass("is-active");
   });
 
   it("keeps the main context and selection while reviewing duplicate groups", async () => {
@@ -2824,6 +4064,44 @@ describe("PhotoOrganizer application shell", () => {
     expect(api.updateAssetColorLabel).toHaveBeenCalledWith(asset.id, "red");
   });
 
+  it("marks thumbnails with a star badge and a colour-label border in the grid and the filmstrip", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, secondAsset],
+      total: 2,
+      page: 1,
+      pageSize: 200,
+    });
+    render(<App />);
+
+    const firstShell = (
+      await screen.findByRole("button", { name: "晚霞.png" })
+    ).closest<HTMLElement>(".asset-card-shell") as HTMLElement;
+    expect(firstShell.querySelector(".asset-rating-badge")).toBeNull();
+    expect(firstShell.className).not.toContain("color-label");
+
+    // The manual-mark filter toolbar no longer offers a clear button.
+    const markBar = screen.getByRole("toolbar", { name: "人工标记筛选" });
+    expect(within(markBar).queryByRole("button", { name: "清除人工标记筛选" })).toBeNull();
+
+    const details = await screen.findByRole("complementary", { name: "图片详情" });
+    await user.click(within(details).getByRole("button", { name: "3 星" }));
+    await user.click(within(details).getByRole("button", { name: "红色" }));
+
+    expect(firstShell.querySelector(".asset-rating-badge")?.textContent).toBe("★★★");
+    expect(firstShell.className).toContain("color-label-red");
+
+    // The filmstrip keeps its own window of assets, so it has to follow the
+    // same marks instead of showing what it was fetched with.
+    fireEvent.keyDown(window, { key: "f" });
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    const tile = within(filmstrip).getByRole("button", { name: "晚霞.png" });
+    expect(tile.className).toContain("color-label-red");
+    // The star row lives outside the button so it cannot shrink the thumbnail.
+    expect(tile.parentElement?.querySelector(".filmstrip-rating-badge")?.textContent).toBe("★★★");
+  });
+
   it("updates the detail panel when another grid image is focused or selected", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
@@ -2868,6 +4146,15 @@ describe("PhotoOrganizer application shell", () => {
     );
     expect(within(details).getByText("3 星")).toBeInTheDocument();
 
+    // The same rating key again clears the stars, like the star buttons do.
+    fireEvent.keyDown(window, { key: "3" });
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenLastCalledWith(12, 0));
+    expect(within(details).getByRole("button", { name: "3 星" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(within(details).getByText("未评级")).toBeInTheDocument();
+
     fireEvent.keyDown(window, { key: "6" });
     await waitFor(() => expect(api.updateAssetColorLabel).toHaveBeenCalledWith(12, "red"));
     expect(within(details).getByRole("button", { name: "红色" })).toHaveAttribute(
@@ -2882,6 +4169,43 @@ describe("PhotoOrganizer application shell", () => {
       "false",
     );
     expect(within(details).getByText("未设置")).toBeInTheDocument();
+  });
+
+  it("toggles mark shortcuts for a preview asset that is not in the grid list", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    // The grid only knows one asset, so the preview neighbour is off-list and
+    // its marks can only be read from the override / strip / detail sources.
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    api.fetchAssetNeighbor.mockImplementation(
+      (_query: unknown, _assetId: number, direction: string) =>
+        Promise.resolve(direction === "next" ? secondAsset : null),
+    );
+    render(<App />);
+
+    const firstCard = await screen.findByRole("button", { name: "晚霞.png" });
+    await user.dblClick(firstCard);
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    const details = screen.getByRole("complementary", { name: "图片详情" });
+    await waitFor(() =>
+      expect(
+        within(details).getByRole("heading", { name: secondAsset.fileName }),
+      ).toBeInTheDocument(),
+    );
+
+    fireEvent.keyDown(window, { key: "4" });
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenLastCalledWith(secondAsset.id, 4));
+    fireEvent.keyDown(window, { key: "4" });
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenLastCalledWith(secondAsset.id, 0));
+
+    fireEvent.keyDown(window, { key: "6" });
+    await waitFor(() =>
+      expect(api.updateAssetColorLabel).toHaveBeenLastCalledWith(secondAsset.id, "red"),
+    );
+    fireEvent.keyDown(window, { key: "6" });
+    await waitFor(() =>
+      expect(api.updateAssetColorLabel).toHaveBeenLastCalledWith(secondAsset.id, null),
+    );
   });
 
   it("keeps the star filter as one Lightroom-style rating choice", async () => {
@@ -2899,13 +4223,14 @@ describe("PhotoOrganizer application shell", () => {
     expect(within(manualColorGroup).getByRole("button", { name: "红色" })).toHaveStyle(
       "background-color: #d66b6b",
     );
-    const gridResults = document.querySelector(".grid-workspace-results");
-    expect(gridResults).not.toBeNull();
-    expect(gridResults).toHaveStyle("--grid-column-count: 6");
-    fireEvent.wheel(gridResults as HTMLElement, { ctrlKey: true, deltaY: -100 });
-    expect(gridResults).toHaveStyle("--grid-column-count: 4");
-    fireEvent.wheel(gridResults as HTMLElement, { ctrlKey: true, deltaY: 100 });
-    expect(gridResults).toHaveStyle("--grid-column-count: 6");
+    await screen.findByLabelText("图片网格");
+    const loadedGridResults = document.querySelector(".grid-workspace-results");
+    expect(loadedGridResults).not.toBeNull();
+    expect(loadedGridResults).toHaveStyle("--grid-column-count: 6");
+    fireEvent.wheel(loadedGridResults as HTMLElement, { ctrlKey: true, deltaY: -100 });
+    expect(loadedGridResults).toHaveStyle("--grid-column-count: 4");
+    fireEvent.wheel(loadedGridResults as HTMLElement, { ctrlKey: true, deltaY: 100 });
+    expect(loadedGridResults).toHaveStyle("--grid-column-count: 6");
     const thirdStar = within(manualMarkBar).getByRole("button", { name: "3 星及以上" });
     const secondStar = within(manualMarkBar).getByRole("button", { name: "2 星及以上" });
     const fourthStar = within(manualMarkBar).getByRole("button", { name: "4 星及以上" });
@@ -2946,8 +4271,27 @@ describe("PhotoOrganizer application shell", () => {
 
     const manualMarkBar = await screen.findByRole("toolbar", { name: "人工标记筛选" });
     expect(manualMarkBar.closest(".content-toolbar-manual")).not.toBeNull();
-    expect(screen.getByText("没有符合条件的图片")).toBeInTheDocument();
+    expect(await screen.findByText("没有符合条件的图片")).toBeInTheDocument();
     expect(within(manualMarkBar).getByRole("button", { name: "3 星及以上" })).toBeInTheDocument();
+  });
+
+  it("summarizes and clears unrated and unlabelled filters independently", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    render(<App />);
+    const bar = await screen.findByRole("toolbar", { name: "人工标记筛选" });
+    await user.click(within(bar).getByRole("button", { name: "未评级" }));
+    await user.click(within(bar).getByRole("button", { name: "无色标" }));
+    expect(api.fetchAssets).toHaveBeenLastCalledWith(expect.objectContaining({
+      filter: expect.objectContaining({ ratings: [0], ratingComparison: "eq", unlabeledOnly: true }),
+    }));
+    await user.click(screen.getByRole("button", { name: "筛选 2" }));
+    const dialog = screen.getByRole("dialog", { name: "当前条件" });
+    await user.click(within(dialog).getByRole("button", { name: "移除筛选条件：星级 未评级" }));
+    await user.click(within(dialog).getByRole("button", { name: "移除筛选条件：色标 无色标" }));
+    expect(within(bar).getByRole("button", { name: "未评级" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(bar).getByRole("button", { name: "无色标" })).toHaveAttribute("aria-pressed", "false");
   });
 
   it("places analysis status filters above the image results", async () => {
@@ -2958,7 +4302,7 @@ describe("PhotoOrganizer application shell", () => {
 
     const statusBar = await screen.findByRole("region", { name: "分析状态筛选" });
     expect(statusBar.closest(".center-workspace")).not.toBeNull();
-    expect(screen.queryByText("更多筛选")).not.toBeInTheDocument();
+    expect(screen.getByText("更多筛选")).toBeInTheDocument();
 
     const failedFilter = within(statusBar).getByRole("button", { name: "分析失败" });
     await user.click(failedFilter);
@@ -3067,7 +4411,7 @@ describe("PhotoOrganizer application shell", () => {
     expect(api.cancelLibraryScan).toHaveBeenCalledWith("task-1");
   });
 
-  it("retains completed scan diagnostics until dismissed and keeps later scans visible", async () => {
+  it("retains completed scan counts until dismissed and keeps later scans visible", async () => {
     const user = userEvent.setup();
     api.chooseLibraryFolder.mockResolvedValue("C:\\fixtures\\scan");
     render(<App />);
@@ -3124,6 +4468,8 @@ describe("PhotoOrganizer application shell", () => {
             featureAnalysisUs: 1_000,
             thumbnailWriteUs: 0,
             databaseWriteUs: 1_000,
+            coldFiles: 2,
+            reanalyzedFiles: 1,
             processedFiles: 3,
             skippedFiles: 0,
             failedFiles: 0,
@@ -3133,7 +4479,14 @@ describe("PhotoOrganizer application shell", () => {
       act(() => vi.advanceTimersByTime(1_000));
 
       expect(screen.getByRole("button", { name: "查看后台任务" })).toBeInTheDocument();
-      expect(screen.getByRole("group", { name: "扫描性能诊断" })).toBeInTheDocument();
+      expect(screen.queryByRole("group", { name: "扫描性能诊断" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Timing (cumulative)")).not.toBeInTheDocument();
+      const processingCounts = screen.getByRole("group", { name: "扫描处理计数" });
+      expect(within(processingCounts).getByText("新文件已判定需处理")).toBeInTheDocument();
+      expect(within(processingCounts).getByText("2 张")).toBeInTheDocument();
+      expect(within(processingCounts).getByText("已有文件需重分析")).toBeInTheDocument();
+      expect(within(processingCounts).getByText("1 张")).toBeInTheDocument();
+      expect(within(processingCounts).getByText("已有文件跳过")).toBeInTheDocument();
       const dismissButton = screen.getByRole("button", { name: "关闭扫描状态" });
       expect(dismissButton).toHaveAttribute("title", "关闭扫描状态");
       fireEvent.click(dismissButton);
@@ -3586,6 +4939,177 @@ describe("PhotoOrganizer application shell", () => {
     );
   });
 
+  it("updates gallery context with sorting and lets a capture filter take priority", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 120 });
+    api.fetchCaptureMetadataOptions.mockResolvedValue([
+      { value: "FUJIFILM X-T5", label: "FUJIFILM X-T5", assetCount: 1 },
+    ]);
+    render(<App />);
+    await screen.findByRole("button", { name: asset.fileName });
+
+    const getContextValue = () => document.querySelector<HTMLElement>(".asset-context-value");
+    expect(getContextValue()).toHaveTextContent("2026/08/05");
+
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "brightness" } });
+    await waitFor(() => expect(getContextValue()).toHaveTextContent("64%"));
+
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "file_name" } });
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sort: "file_name" }),
+      ),
+    );
+    await waitFor(() => expect(getContextValue()).not.toBeInTheDocument());
+
+    const sidebar = screen.getByRole("complementary", { name: "图库与筛选" });
+    const capturePanel = (await within(sidebar).findByText("拍摄参数")).closest(".panel-section");
+    await user.click(within(capturePanel as HTMLElement).getByRole("button", { name: /相机/ }));
+    await user.click(await screen.findByRole("button", { name: /FUJIFILM X-T5/ }));
+
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sort: "file_name",
+          filter: expect.objectContaining({
+            captureMetadata: expect.objectContaining({ camera: ["FUJIFILM X-T5"] }),
+          }),
+        }),
+      ),
+    );
+    expect(getContextValue()).toHaveTextContent("FUJIFILM X-T5");
+    expect(getContextValue()).toHaveAttribute("title", "相机：FUJIFILM X-T5");
+  });
+
+  it("keeps selected assets and filters while sorting by a chosen color", async () => {
+    const user = userEvent.setup();
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: [asset, secondAsset],
+      total: 2,
+      page: 1,
+      pageSize: 120,
+    });
+    render(<App />);
+    await screen.findByRole("button", { name: asset.fileName });
+
+    fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "晚霞" } });
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({ filter: expect.objectContaining({ search: "晚霞" }) }),
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: `选择 ${asset.fileName}` }));
+    expect(await screen.findByText("已选择 1 张")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "color_area" } });
+    const sortColor = await screen.findByLabelText("排序颜色");
+    expect(sortColor).toHaveValue("red");
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.change(sortColor, { target: { value: "blue" } });
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          sort: "color_area",
+          sortColor: "blue",
+          page: 1,
+          filter: expect.objectContaining({ search: "晚霞" }),
+        }),
+      ),
+    );
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "modified_time" } });
+    expect(screen.queryByLabelText("排序颜色")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "color_saturation" } });
+    expect(screen.getByLabelText("排序颜色")).toHaveValue("blue");
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sort: "color_saturation", sortColor: "blue" }),
+      ),
+    );
+    expect(screen.getByRole("button", { name: `取消选择 ${asset.fileName}` })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("ignores a preview neighbor returned for the previous color sort", async () => {
+    const pendingNeighbors: Array<{
+      sort: string;
+      sortColor?: string;
+      resolve: (value: AssetListItem | null) => void;
+    }> = [];
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { sort: string }) =>
+      Promise.resolve({
+        items: query.sort === "color_area" ? [secondAsset] : [asset, secondAsset],
+        total: 2,
+        page: 1,
+        pageSize: 120,
+      }),
+    );
+    api.fetchAssetMembership.mockImplementation((_query: unknown, assetId: number) =>
+      Promise.resolve(assetId === asset.id ? asset : null),
+    );
+    api.fetchAssetNeighbor.mockImplementation(
+      (query: { sort: string; sortColor?: string }) =>
+        new Promise((resolve) => {
+          pendingNeighbors.push({ sort: query.sort, sortColor: query.sortColor, resolve });
+        }),
+    );
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole("button", { name: asset.fileName }));
+    await userEvent.click(screen.getByRole("button", { name: "单图预览" }));
+    fireEvent.change(screen.getByLabelText("排序"), { target: { value: "color_area" } });
+    await waitFor(() =>
+      expect(api.fetchAssetMembership).toHaveBeenCalledWith(
+        expect.objectContaining({ sort: "color_area", sortColor: "red" }),
+        asset.id,
+      ),
+    );
+    await waitFor(() => expect(screen.getByAltText(asset.fileName)).toBeInTheDocument());
+
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await waitFor(() =>
+      expect(
+        pendingNeighbors.some(
+          (neighbor) => neighbor.sort === "color_area" && neighbor.sortColor === "red",
+        ),
+      ).toBe(true),
+    );
+    expect(api.fetchAssetNeighbor).toHaveBeenCalledWith(
+      expect.objectContaining({ sort: "color_area", sortColor: "red" }),
+      asset.id,
+      "next",
+    );
+
+    fireEvent.change(screen.getByLabelText("排序颜色"), { target: { value: "blue" } });
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({ sort: "color_area", sortColor: "blue" }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByAltText(asset.fileName)).toBeInTheDocument());
+    await act(async () => {
+      pendingNeighbors
+        .filter((neighbor) => neighbor.sort === "color_area" && neighbor.sortColor === "red")
+        .forEach((neighbor) => neighbor.resolve(thirdAsset));
+    });
+
+    expect(screen.getByAltText(asset.fileName)).toBeInTheDocument();
+    expect(screen.queryByAltText(thirdAsset.fileName)).not.toBeInTheDocument();
+  });
+
   it("debounces text search and ignores a result invalidated by the next edit", async () => {
     const staleResultAsset = { ...asset, id: 991, fileName: "过时结果.png" };
     let resolveStaleSearch:
@@ -3644,12 +5168,23 @@ describe("PhotoOrganizer application shell", () => {
 
   it("loads grid results continuously without gallery pagination", async () => {
     const user = userEvent.setup();
+    const firstPageAssets = Array.from({ length: 120 }, (_, index) =>
+      index === 0
+        ? asset
+        : {
+            ...asset,
+            id: 50_000 + index,
+            fileName: `页面一-${index}.jpg`,
+            relativePath: `页面一-${index}.jpg`,
+            absolutePath: `C:\\fixtures\\中文 图库\\页面一-${index}.jpg`,
+          },
+    );
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchAssets.mockImplementation((query: { page: number }) =>
       Promise.resolve(
         query.page === 1
-          ? { items: [asset], total: 2, page: 1, pageSize: 1 }
-          : { items: [secondAsset], total: 2, page: 2, pageSize: 1 },
+          ? { items: firstPageAssets, total: 121, page: 1, pageSize: 120 }
+          : { items: [secondAsset], total: 121, page: 2, pageSize: 120 },
       ),
     );
     render(<App />);
@@ -3663,36 +5198,57 @@ describe("PhotoOrganizer application shell", () => {
     const results = document.querySelector<HTMLElement>(".grid-workspace-results");
     expect(results).not.toBeNull();
     if (!results) throw new Error("grid results are missing");
+    const grid = document.querySelector<HTMLElement>(".virtual-asset-grid");
+    expect(grid).not.toBeNull();
+    if (!grid) throw new Error("virtual grid is missing");
     Object.defineProperties(results, {
       clientHeight: { configurable: true, value: 720 },
-      scrollHeight: { configurable: true, value: 1_440 },
-      scrollTop: { configurable: true, writable: true, value: 720 },
+      clientWidth: { configurable: true, value: 1_000 },
+      scrollHeight: {
+        configurable: true,
+        get: () => Number.parseFloat(grid.style.height),
+      },
+      scrollTop: { configurable: true, writable: true, value: 0 },
     });
-    fireEvent.scroll(results);
+    await act(async () => {
+      fireEvent.resize(window);
+      await new Promise((resolve) => window.setTimeout(resolve, 40));
+    });
+    results.scrollTop = results.scrollHeight - results.clientHeight;
+    await act(async () => {
+      fireEvent.scroll(results);
+      await new Promise((resolve) => window.setTimeout(resolve, 40));
+    });
     expect(await screen.findByRole("button", { name: "海边.png" })).toBeInTheDocument();
     expect(screen.getByText("已选择 1 张")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "图库分页" })).not.toBeInTheDocument();
     expect(api.fetchAssets).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }));
   });
 
-  it("clears explicit selection when the filter query changes", async () => {
+  it("preserves hidden selections across filters and requires explicit inclusion for actions", async () => {
     const user = userEvent.setup();
     api.fetchLibraries.mockResolvedValue([library]);
-    api.fetchAssets.mockResolvedValue({
-      items: [asset, secondAsset],
-      total: 2,
-      page: 1,
-      pageSize: 200,
-    });
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 });
+    api.fetchMatchingAssetIds.mockImplementation(async (query: { filter: { search: string } }) =>
+      query.filter.search ? [secondAsset.id] : [asset.id, secondAsset.id],
+    );
     render(<App />);
-
-    await user.click(await screen.findByRole("button", { name: "选择 晚霞.png" }));
-    expect(await screen.findByText("已选择 1 张")).toBeInTheDocument();
+    const card = await screen.findByRole("button", { name: asset.fileName });
+    fireEvent.keyDown(card, { key: " " });
+    await screen.findByText("已选择 1 张");
     fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "海边" } });
-
-    await waitFor(() => expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument());
+    await screen.findByText("当前可见 0 张 · 隐藏 1 张");
+    expect(screen.getByRole("button", { name: "批量修正" })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "包含隐藏项" }));
+    expect(screen.getByRole("button", { name: "批量修正" })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "" } });
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "包含隐藏项" })).not.toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "海边" } });
+    await screen.findByText("当前可见 0 张 · 隐藏 1 张");
+    expect(screen.getByRole("checkbox", { name: "包含隐藏项" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "清除选择" }));
+    expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument();
   });
-
   it("selects every asset matching the current query across API pages", async () => {
     const user = userEvent.setup();
     const matches = Array.from({ length: 501 }, (_, index) => ({
@@ -3727,6 +5283,133 @@ describe("PhotoOrganizer application shell", () => {
     expect(api.fetchAssets).toHaveBeenCalledWith(
       expect.objectContaining({ page: 2, pageSize: 500 }),
     );
+  });
+
+  it("locates an asset opened from Favorites back in its source library", async () => {
+    const user = userEvent.setup();
+    const favoriteNode = {
+      kind: "collection" as const,
+      collection: {
+        id: 100,
+        name: "默认收藏",
+        description: "",
+        createdAt: "2026-08-06T10:00:00Z",
+        updatedAt: "2026-08-06T10:00:00Z",
+        assetCount: 1,
+        parentCollectionId: null,
+        collectionKind: "system_favorites" as const,
+        systemKey: "default_favorites",
+        displayOrder: -1,
+      },
+      children: [],
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchBrowseNodes.mockResolvedValue([favoriteNode]);
+    api.fetchAssetPosition.mockResolvedValue(1);
+    api.fetchAssets.mockImplementation((query: { libraryId: number | null }) =>
+      Promise.resolve(
+        query.libraryId === library.id
+          ? { items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 }
+          : { items: [asset], total: 1, page: 1, pageSize: 200 },
+      ),
+    );
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    const favoritesButton = sidebarButtonWithTitle("默认收藏");
+    if (!favoritesButton) throw new Error("the Favorites source is missing from the sidebar");
+    await user.click(favoritesButton);
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({ favoriteOnly: true, collectionId: null }),
+        }),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: asset.fileName }));
+    const locateButton = screen.getByRole("button", { name: "定位图库" });
+    await waitFor(() => expect(locateButton).toBeEnabled());
+    await user.click(locateButton);
+
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          libraryId: library.id,
+          filter: expect.objectContaining({
+            favoriteOnly: false,
+            collectionId: null,
+            search: null,
+          }),
+        }),
+      ),
+    );
+    expect(api.fetchAssetPosition).toHaveBeenCalledWith(expect.anything(), asset.id);
+    expect(
+      await screen.findByText(`已定位：${library.name} / ${asset.relativePath}`),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(sidebarButtonWithTitle(library.sourcePath)).toHaveClass("is-active"),
+    );
+  });
+
+  it("keeps the active filter when locating and flags filtered-out photos", async () => {
+    const user = userEvent.setup();
+    const favoriteNode = {
+      kind: "collection" as const,
+      collection: {
+        id: 100,
+        name: "默认收藏",
+        description: "",
+        createdAt: "2026-08-06T10:00:00Z",
+        updatedAt: "2026-08-06T10:00:00Z",
+        assetCount: 1,
+        parentCollectionId: null,
+        collectionKind: "system_favorites" as const,
+        systemKey: "default_favorites",
+        displayOrder: -1,
+      },
+      children: [],
+    };
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchBrowseNodes.mockResolvedValue([favoriteNode]);
+    api.fetchAssetPosition.mockResolvedValue(null);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    render(<App />);
+
+    await screen.findByRole("button", { name: asset.fileName });
+    const favoritesButton = sidebarButtonWithTitle("默认收藏");
+    if (!favoritesButton) throw new Error("the Favorites source is missing from the sidebar");
+    await user.click(favoritesButton);
+    fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "晚霞" } });
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({ favoriteOnly: true, search: "晚霞" }),
+        }),
+      ),
+    );
+
+    await user.click(await screen.findByRole("button", { name: asset.fileName }));
+    await user.click(screen.getByRole("button", { name: "定位图库" }));
+
+    await waitFor(() =>
+      expect(api.fetchAssets).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          libraryId: library.id,
+          filter: expect.objectContaining({
+            favoriteOnly: false,
+            collectionId: null,
+            search: "晚霞",
+          }),
+        }),
+      ),
+    );
+    expect(
+      await screen.findByText(
+        `已切换到 ${library.name} / ${asset.relativePath}；该照片不满足当前筛选条件`,
+      ),
+    ).toBeInTheDocument();
   });
 
   it("does not apply full-query selection after the query changes", async () => {
@@ -3899,8 +5582,8 @@ describe("PhotoOrganizer application shell", () => {
     const selectionActions = screen.getByRole("group", { name: "选择操作" });
     expect(selectionActions).toHaveTextContent("清除选择");
     expect(selectionActions).toHaveTextContent("批量修正");
-    expect(selectionActions.nextElementSibling).toHaveClass("topbar-browse-controls");
-    expect(selectionActions.nextElementSibling?.querySelector(".segmented")).not.toBeNull();
+    expect(selectionActions.closest(".selection-scope-bar")).not.toBeNull();
+    expect(document.querySelector(".topbar-browse-controls .segmented")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "分析选中" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "整理预览" })).toBeEnabled();
     fireEvent.change(screen.getByLabelText("搜索图片"), { target: { value: "晚霞" } });
@@ -3921,7 +5604,6 @@ describe("PhotoOrganizer application shell", () => {
     expect(screen.getByText("当前没有筛选条件")).toBeInTheDocument();
     first = await screen.findByRole("button", { name: "晚霞.png" });
     second = screen.getByRole("button", { name: "海边.png" });
-    fireEvent.click(first, { ctrlKey: true });
     expect(await screen.findByText("已选择 1 张")).toBeInTheDocument();
     fireEvent.click(second, { ctrlKey: true });
     expect(await screen.findByText("已选择 2 张")).toBeInTheDocument();
@@ -3950,13 +5632,16 @@ describe("PhotoOrganizer application shell", () => {
     expect(singleSelection.closest(".content-toolbar")).not.toBeNull();
     expect(singleSelection.closest(".single-canvas")).toBeNull();
     expect(singleSelection.querySelector(".single-selection-mark")).not.toBeNull();
+    expect(singleSelection).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByText("已选择 1 张")).not.toBeInTheDocument();
     await user.click(singleSelection);
-    expect(singleSelection).toHaveAttribute("aria-pressed", "true");
-    expect(await screen.findByText("已选择 1 张")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "取消选择 晚霞.png" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "取消选择 晚霞.png" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
     );
+    expect(await screen.findByText("已选择 1 张")).toBeInTheDocument();
     const filmstripSecond = within(filmstrip).getByRole("button", { name: "海边.png" });
     fireEvent.click(filmstripSecond, { ctrlKey: true });
     await waitFor(() => expect(filmstripSecond).toHaveAttribute("aria-pressed", "true"));
@@ -3977,7 +5662,7 @@ describe("PhotoOrganizer application shell", () => {
     expect(screen.queryByRole("navigation", { name: "图库分页" })).not.toBeInTheDocument();
     await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "screen"));
     await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "original"));
-    expect(api.fetchPreview).not.toHaveBeenCalledWith(13, "original");
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(13, "original"));
     const previewStage = screen.getByAltText(asset.fileName).closest<HTMLElement>(".zoom-stage");
     expect(previewStage).not.toBeNull();
     const getBoundingClientRect = vi.spyOn(previewStage as HTMLElement, "getBoundingClientRect");
@@ -4008,8 +5693,41 @@ describe("PhotoOrganizer application shell", () => {
     });
     await waitFor(() => expect(screen.getByText("100%")).toBeInTheDocument());
     await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(12, "original"));
-    expect(api.fetchPreview).not.toHaveBeenCalledWith(13, "original");
-    expect(previewImage.style.transform).toContain("155.78947368421052px");
+    await waitFor(() => expect(api.fetchPreview).toHaveBeenCalledWith(13, "original"));
+    expect(previewImage.style.left).toContain("155.7894736842105px");
+    expect(previewImage.style.top).toContain("116.8421052631579px");
+    expect(previewImage.style.width).toBe("1200px");
+    expect(previewImage.style.marginLeft).toBe("-600px");
+    fireEvent(
+      previewStage as HTMLElement,
+      new MouseEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 0,
+        clientY: 0,
+      }),
+    );
+    fireEvent(
+      previewStage as HTMLElement,
+      new MouseEvent("pointermove", {
+        bubbles: true,
+        clientX: -500,
+        clientY: -500,
+      }),
+    );
+    expect(previewImage.style.left).toBe("calc(50% - 280px)");
+    expect(previewImage.style.top).toBe("calc(50% - 160px)");
+    fireEvent(
+      previewStage as HTMLElement,
+      new MouseEvent("pointerup", { bubbles: true, clientX: -500, clientY: -500 }),
+    );
+    fireEvent.wheel(previewStage as HTMLElement, { deltaY: 120 });
+    await waitFor(() => expect(zoomLabel).toHaveTextContent("90.85%"));
+    const zoomedOutMaxX = (1200 * Math.exp(-120 * 0.0008) - 640) / 2;
+    expect(previewImage.style.left).toMatch(/^calc\(50% - /);
+    expect(
+      Number.parseFloat(previewImage.style.left.match(/ - ([\d.]+)px/)?.[1] ?? "NaN"),
+    ).toBeCloseTo(zoomedOutMaxX, 10);
     fireEvent.doubleClick(await screen.findByAltText(asset.fileName));
     await waitFor(() => expect(zoomLabel?.textContent).toBe(zoomBeforeWheel));
     fireEvent.wheel(previewStage as HTMLElement, { deltaY: -120 });
@@ -4059,6 +5777,406 @@ describe("PhotoOrganizer application shell", () => {
     getBoundingClientRect.mockRestore();
   });
 
+  it("loads a viewport-sized preview window and keeps the active filmstrip tile centered", async () => {
+    const previewAssets = Array.from({ length: 240 }, (_, index) => ({
+      ...asset,
+      id: 20_000 + index,
+      fileName: `窗口-${index}.png`,
+      relativePath: `窗口-${index}.png`,
+      absolutePath: `C:\\fixtures\\中文 图库\\窗口-${index}.png`,
+      // Distinct capture days so the scrub bubble's sort context line
+      // ("拍摄时间：…") can be tied back to the photo under the thumb.
+      captureTime: `2026-06-${String((index % 28) + 1).padStart(2, "0")}T18:30:00`,
+    }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      const start = (query.page - 1) * query.pageSize;
+      return Promise.resolve({
+        items: previewAssets.slice(start, start + query.pageSize),
+        total: previewAssets.length,
+        page: query.page,
+        pageSize: query.pageSize,
+      });
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.dblClick(await screen.findByRole("button", { name: "窗口-119.png" }));
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    let viewportWidth = 1_862;
+    Object.defineProperty(filmstrip, "clientWidth", {
+      configurable: true,
+      get: () => viewportWidth,
+    });
+    // Track mode sizes the scrollbar from the whole result set (240 photos).
+    Object.defineProperty(filmstrip, "scrollWidth", {
+      configurable: true,
+      get: () => 240 * 93,
+    });
+    const stripRect = () => ({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: viewportWidth,
+      bottom: 116,
+      width: viewportWidth,
+      height: 116,
+      toJSON: () => ({}),
+    });
+    const stripRectSpy = vi.spyOn(filmstrip, "getBoundingClientRect").mockImplementation(stripRect);
+    const originalButtonRect = HTMLButtonElement.prototype.getBoundingClientRect;
+    const buttonRectSpy = vi
+      .spyOn(HTMLButtonElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLButtonElement) {
+        // Each tile button now sits inside a `.filmstrip-tile` wrapper that also
+        // carries the star row underneath it.
+        if (this.parentElement?.parentElement !== filmstrip) {
+          return originalButtonRect.call(this);
+        }
+        // Absolute tile positions (result index * pitch) mirror the track-mode
+        // layout where margins pin each tile to its result position.
+        const position = Number(this.dataset.resultIndex ?? "0");
+        const edgeSpace =
+          Number.parseFloat(filmstrip.style.getPropertyValue("--filmstrip-edge-space")) || 0;
+        const left = edgeSpace + position * 93 - filmstrip.scrollLeft;
+        return {
+          x: left,
+          y: 0,
+          left,
+          top: 0,
+          right: left + 88,
+          bottom: 78,
+          width: 88,
+          height: 78,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+    const activeCenterError = () => {
+      const active = filmstrip.querySelector<HTMLButtonElement>('button[aria-current="true"]');
+      if (!active) return Number.POSITIVE_INFINITY;
+      const strip = stripRect();
+      const button = active.getBoundingClientRect();
+      return Math.abs(button.left + button.width / 2 - (strip.left + viewportWidth / 2));
+    };
+
+    try {
+      fireEvent.resize(window);
+      await waitFor(() =>
+        expect(api.fetchAssets).toHaveBeenCalledWith(
+          expect.objectContaining({ page: 2, pageSize: 120 }),
+        ),
+      );
+      await waitFor(() => expect(within(filmstrip).getAllByRole("button")).toHaveLength(27));
+      expect(within(filmstrip).getByRole("button", { name: "窗口-106.png" })).toBeInTheDocument();
+      expect(within(filmstrip).getByRole("button", { name: "窗口-132.png" })).toBeInTheDocument();
+      expect(activeCenterError()).toBe(0);
+
+      await user.click(within(filmstrip).getByRole("button", { name: "窗口-120.png" }));
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-121.png" })).toHaveAttribute(
+          "aria-current",
+          "true",
+        ),
+      );
+      expect(activeCenterError()).toBe(0);
+
+      for (let step = 0; step < 3; step += 1) {
+        fireEvent.keyDown(window, { key: "ArrowRight" });
+      }
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-124.png" })).toHaveAttribute(
+          "aria-current",
+          "true",
+        ),
+      );
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-137.png" })).toBeInTheDocument(),
+      );
+
+      for (let step = 0; step < 3; step += 1) {
+        fireEvent.keyDown(window, { key: "ArrowLeft" });
+      }
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-121.png" })).toHaveAttribute(
+          "aria-current",
+          "true",
+        ),
+      );
+      expect(activeCenterError()).toBe(0);
+
+      viewportWidth = 500;
+      fireEvent.resize(window);
+      await waitFor(() => expect(within(filmstrip).getAllByRole("button")).toHaveLength(11));
+      expect(filmstrip.style.getPropertyValue("--filmstrip-edge-space")).toBe("206px");
+      expect(activeCenterError()).toBe(0);
+      const centeredScrollLeft = filmstrip.scrollLeft;
+      fireEvent.wheel(filmstrip, { deltaY: 120, deltaX: 0 });
+      expect(filmstrip.scrollLeft).toBe(centeredScrollLeft + 120);
+      expect(activeCenterError()).toBe(120);
+
+      // Thumb scrubbing maps onto the result index: one drag jumps the window
+      // straight to the photo under the thumb instead of walking there. A drag
+      // starts with a mouse press, which also disambiguates it from wheel pans.
+      fireEvent.mouseDown(filmstrip);
+      const initialEdgeAnchor = within(filmstrip).getByRole("button", {
+        name: "窗口-126.png",
+      });
+      filmstrip.scrollLeft = 128 * 93;
+      const anchorLeft = initialEdgeAnchor.getBoundingClientRect().left;
+      fireEvent.scroll(filmstrip);
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-131.png" })).toBeInTheDocument(),
+      );
+      // The tile under the thumb keeps its place while the window slides in
+      // behind it: absolute tile positions need no scroll compensation.
+      expect(
+        within(filmstrip).getByRole("button", { name: "窗口-126.png" }).getBoundingClientRect()
+          .left,
+      ).toBe(anchorLeft);
+      // Scrubbing is browsing: once the drag settles, the photo under the thumb
+      // becomes the photo on screen — the same view the grid would show for it.
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-128.png" })).toHaveAttribute(
+          "aria-current",
+          "true",
+        ),
+      );
+
+      // The scrub bubble reads the same sort-key context line the grid card
+      // shows for the photo under the thumb (window-128 → capture day 17).
+      await waitFor(() => {
+        const hint = document.querySelector<HTMLElement>(".filmstrip-scroll-hint");
+        expect(hint?.classList.contains("is-visible")).toBe(true);
+        expect(hint?.textContent).toContain("拍摄时间：2026/06/17");
+      });
+
+      // ...and the thumb runs all the way to the last photo in one drag.
+      filmstrip.scrollLeft = 239 * 93;
+      fireEvent.scroll(filmstrip);
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-239.png" })).toBeInTheDocument(),
+      );
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "窗口-239.png" })).toHaveAttribute(
+          "aria-current",
+          "true",
+        ),
+      );
+      // Unloaded gaps keep their width through tile margins: the previously
+      // active photo (position 128) stays pinned at 128 * 93 and the jumped-in
+      // window starts right after the gap instead of creeping up tile by tile.
+      const tilesAfterJump = within(filmstrip).getAllByRole("button");
+      expect(tilesAfterJump[0]?.parentElement?.style.marginLeft).toBe(`${128 * 93}px`);
+      expect(
+        within(filmstrip).getByRole("button", { name: "窗口-234.png" }).parentElement?.style
+          .marginLeft,
+      ).toBe(`${(234 - 128 - 1) * 93}px`);
+    } finally {
+      buttonRectSpy.mockRestore();
+      stripRectSpy.mockRestore();
+    }
+  });
+
+  it("keeps the first and last result centered when navigating at true filmstrip ends", async () => {
+    const edgeAssets = Array.from({ length: 3 }, (_, index) => ({
+      ...asset,
+      id: 30_000 + index,
+      fileName: `边界-${index}.png`,
+      relativePath: `边界-${index}.png`,
+      absolutePath: `C:\\fixtures\\中文 图库\\边界-${index}.png`,
+    }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({
+      items: edgeAssets,
+      total: edgeAssets.length,
+      page: 1,
+      pageSize: 200,
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.dblClick(await screen.findByRole("button", { name: "边界-0.png" }));
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    const viewportWidth = 500;
+    Object.defineProperty(filmstrip, "clientWidth", {
+      configurable: true,
+      get: () => viewportWidth,
+    });
+    vi.spyOn(filmstrip, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: viewportWidth,
+      bottom: 116,
+      width: viewportWidth,
+      height: 116,
+      toJSON: () => ({}),
+    });
+    const originalButtonRect = HTMLButtonElement.prototype.getBoundingClientRect;
+    const buttonRectSpy = vi
+      .spyOn(HTMLButtonElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLButtonElement) {
+        // Each tile button now sits inside a `.filmstrip-tile` wrapper that also
+        // carries the star row underneath it.
+        if (this.parentElement?.parentElement !== filmstrip) {
+          return originalButtonRect.call(this);
+        }
+        // Absolute tile positions (result index * pitch) mirror the track-mode
+        // layout where margins pin each tile to its result position.
+        const position = Number(this.dataset.resultIndex ?? "0");
+        const edgeSpace =
+          Number.parseFloat(filmstrip.style.getPropertyValue("--filmstrip-edge-space")) || 0;
+        const left = edgeSpace + position * 93 - filmstrip.scrollLeft;
+        return {
+          x: left,
+          y: 0,
+          left,
+          top: 0,
+          right: left + 88,
+          bottom: 78,
+          width: 88,
+          height: 78,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+    const activeCenterError = () => {
+      const active = filmstrip.querySelector<HTMLButtonElement>('button[aria-current="true"]');
+      if (!active) return Number.POSITIVE_INFINITY;
+      const button = active.getBoundingClientRect();
+      return Math.abs(button.left + button.width / 2 - viewportWidth / 2);
+    };
+
+    try {
+      fireEvent.resize(window);
+      await waitFor(() => expect(activeCenterError()).toBe(0));
+      await user.click(within(filmstrip).getByRole("button", { name: "边界-2.png" }));
+      await waitFor(() => expect(activeCenterError()).toBe(0));
+      expect(within(filmstrip).getByRole("button", { name: "边界-2.png" })).toHaveAttribute(
+        "aria-current",
+        "true",
+      );
+      await user.click(within(filmstrip).getByRole("button", { name: "边界-0.png" }));
+      await waitFor(() => expect(activeCenterError()).toBe(0));
+      expect(within(filmstrip).getByRole("button", { name: "边界-0.png" })).toHaveAttribute(
+        "aria-current",
+        "true",
+      );
+      expect(api.fetchAssets).not.toHaveBeenCalledWith(expect.objectContaining({ page: 2 }));
+    } finally {
+      buttonRectSpy.mockRestore();
+    }
+  });
+
+  it("keeps filmstrip metrics intact when a resize lands while the strip has no tiles", async () => {
+    const previewAssets = Array.from({ length: 240 }, (_, index) => ({
+      ...asset,
+      id: 21_000 + index,
+      fileName: `度量-${index}.png`,
+      relativePath: `度量-${index}.png`,
+      absolutePath: `C:\\fixtures\\中文 图库\\度量-${index}.png`,
+    }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockImplementation((query: { page: number; pageSize: number }) => {
+      const start = (query.page - 1) * query.pageSize;
+      return Promise.resolve({
+        items: previewAssets.slice(start, start + query.pageSize),
+        total: previewAssets.length,
+        page: query.page,
+        pageSize: query.pageSize,
+      });
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.dblClick(await screen.findByRole("button", { name: "度量-119.png" }));
+    const filmstrip = await screen.findByLabelText("胶片栏");
+    const viewportWidth = 500;
+    Object.defineProperty(filmstrip, "clientWidth", {
+      configurable: true,
+      get: () => viewportWidth,
+    });
+    const stripRectSpy = vi.spyOn(filmstrip, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: viewportWidth,
+      bottom: 116,
+      width: viewportWidth,
+      height: 116,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const originalButtonRect = HTMLButtonElement.prototype.getBoundingClientRect;
+    const buttonRectSpy = vi
+      .spyOn(HTMLButtonElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLButtonElement) {
+        if (this.parentElement?.parentElement !== filmstrip) {
+          return originalButtonRect.call(this);
+        }
+        // Absolute tile positions (result index * pitch) mirror the track-mode
+        // layout where margins pin each tile to its result position.
+        const position = Number(this.dataset.resultIndex ?? "0");
+        const edgeSpace =
+          Number.parseFloat(filmstrip.style.getPropertyValue("--filmstrip-edge-space")) || 0;
+        const left = edgeSpace + position * 93 - filmstrip.scrollLeft;
+        return {
+          x: left,
+          y: 0,
+          left,
+          top: 0,
+          right: left + 88,
+          bottom: 78,
+          width: 88,
+          height: 78,
+          toJSON: () => ({}),
+        } as DOMRect;
+      });
+
+    try {
+      fireEvent.resize(window);
+      await waitFor(() => expect(within(filmstrip).getAllByRole("button")).toHaveLength(11));
+      expect(filmstrip.style.getPropertyValue("--filmstrip-edge-space")).toBe("206px");
+
+      // A background refresh can briefly empty the strip. A resize that lands in
+      // that moment must not treat the whole filmstrip as one giant tile: the
+      // inflated pitch used to collapse the window to 7 tiles and pin the row
+      // against the left edge.
+      const realGetComputedStyle = window.getComputedStyle.bind(window);
+      const querySpy = vi.spyOn(filmstrip, "querySelector").mockReturnValue(null);
+      const computedSpy = vi
+        .spyOn(window, "getComputedStyle")
+        .mockImplementation((element: Element) => {
+          if (element === filmstrip) {
+            return { width: "1050px", columnGap: "5px" } as unknown as CSSStyleDeclaration;
+          }
+          return realGetComputedStyle(element);
+        });
+      fireEvent.resize(window);
+      computedSpy.mockRestore();
+      querySpy.mockRestore();
+
+      expect(filmstrip.style.getPropertyValue("--filmstrip-edge-space")).toBe("206px");
+      expect(within(filmstrip).getAllByRole("button")).toHaveLength(11);
+
+      fireEvent.keyDown(window, { key: "ArrowRight" });
+      await waitFor(() =>
+        expect(within(filmstrip).getByRole("button", { name: "度量-120.png" })).toHaveAttribute(
+          "aria-current",
+          "true",
+        ),
+      );
+      expect(within(filmstrip).getAllByRole("button")).toHaveLength(11);
+    } finally {
+      buttonRectSpy.mockRestore();
+      stripRectSpy.mockRestore();
+    }
+  });
+
   it("resizes both side panels from border hit areas with accessible controls", async () => {
     api.fetchLibraries.mockResolvedValue([library]);
     api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
@@ -4073,8 +6191,11 @@ describe("PhotoOrganizer application shell", () => {
     expect(rightHandle).toHaveAttribute("title", "拖动调整右侧信息宽度");
     expect(sidebarHandle).toHaveClass("sidebar-vertical-resize-handle");
     expect(sidebarHandle).toHaveAttribute("aria-orientation", "horizontal");
-    expect(sidebarHandle).toHaveAttribute("aria-valuenow", "50");
-    expect(sidebarHandle).toHaveAttribute("aria-valuetext", "图库与筛选各占一半");
+    expect(sidebarHandle).toHaveAttribute("aria-valuenow", "33");
+    expect(sidebarHandle).toHaveAttribute("aria-valuetext", "图库 33%，筛选 67%");
+    const sidebar = sidebarHandle.closest<HTMLElement>(".left-panel");
+    expect(sidebar?.style.getPropertyValue("--sidebar-library-track")).toBe(`${1 / 3}fr`);
+    expect(sidebar?.style.getPropertyValue("--sidebar-filter-track")).toBe(`${1 - 1 / 3}fr`);
     expect(leftHandle).toHaveAttribute("aria-valuenow", "270");
     expect(rightHandle).toHaveAttribute("aria-valuenow", "320");
 
@@ -4084,7 +6205,6 @@ describe("PhotoOrganizer application shell", () => {
     act(() => fireEvent.keyDown(rightHandle, { key: "ArrowLeft" }));
     expect(rightHandle).toHaveAttribute("aria-valuenow", "336");
 
-    const sidebar = sidebarHandle.closest<HTMLElement>(".left-panel");
     const libraryModule = sidebar?.querySelector<HTMLElement>(".sidebar-library-module");
     const filterModule = sidebar?.querySelector<HTMLElement>(".sidebar-filter-module");
     expect(libraryModule).not.toBeNull();
@@ -4097,7 +6217,25 @@ describe("PhotoOrganizer application shell", () => {
       .mockReturnValue({ height: 400 } as DOMRect);
 
     act(() => fireEvent.keyDown(sidebarHandle, { key: "ArrowDown" }));
-    expect(sidebarHandle).toHaveAttribute("aria-valuenow", "52");
+    expect(sidebarHandle).toHaveAttribute("aria-valuenow", "35");
+
+    const startEvent = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.defineProperties(startEvent, {
+      pointerId: { value: 1 },
+      clientY: { value: 100 },
+      button: { value: 0 },
+    });
+    act(() => fireEvent(sidebarHandle, startEvent));
+    const moveEvent = new Event("pointermove");
+    Object.defineProperties(moveEvent, {
+      pointerId: { value: 1 },
+      clientY: { value: 180 },
+    });
+    act(() => document.dispatchEvent(moveEvent));
+    expect(sidebarHandle).toHaveAttribute("aria-valuenow", "60");
+    const endEvent = new Event("pointerup");
+    Object.defineProperty(endEvent, "pointerId", { value: 1 });
+    act(() => document.dispatchEvent(endEvent));
     libraryRect.mockRestore();
     filterRect.mockRestore();
   });
@@ -4443,5 +6581,177 @@ describe("PhotoOrganizer application shell", () => {
     expect(api.removeLibrary).toHaveBeenCalledWith(library.id);
     expect(confirm).toHaveBeenNthCalledWith(2, expect.stringContaining("仅移除当前图库"));
     confirm.mockRestore();
+  });
+});
+
+describe("session and single-photo marking", () => {
+  it("does not replace an unopened session after an unrelated interaction", async () => {
+    let finishOpen!: (result: sessionApi.OpenPhotoSession) => void;
+    vi.spyOn(sessionApi, "openPersistentPhotoSession").mockImplementation(() =>
+      new Promise((resolve) => { finishOpen = resolve; }),
+    );
+    const save = vi.spyOn(sessionApi, "savePersistentPhotoSession");
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole("button", { name: "选择 晚霞.png" });
+    await user.click(screen.getByRole("button", { name: "打开设置" }));
+    await act(async () => finishOpen({
+      session: {
+        version: 1, catalogId: "browser-local-catalog",
+        root: { kind: "source", identityKey: library.sourceIdentityKey },
+        query: createAssetQueryV1(library.id), viewMode: "grid",
+        activeAssetId: asset.id, selectedAssetIds: [asset.id], gridScrollTop: 0,
+      },
+      writerToken: "browser", recovered: false, warning: null,
+    }));
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("keeps browsing responsive while opening a session and never applies a late restore over user selection", async () => {
+    let finishOpen!: (result: sessionApi.OpenPhotoSession) => void;
+    vi.spyOn(sessionApi, "openPersistentPhotoSession").mockImplementation(() =>
+      new Promise((resolve) => { finishOpen = resolve; }),
+    );
+    const save = vi.spyOn(sessionApi, "savePersistentPhotoSession");
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: "选择 晚霞.png" }));
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => finishOpen({
+      session: {
+        version: 1, catalogId: "browser-local-catalog",
+        root: { kind: "source", identityKey: library.sourceIdentityKey },
+        query: createAssetQueryV1(library.id), viewMode: "grid",
+        activeAssetId: secondAsset.id, selectedAssetIds: [secondAsset.id], gridScrollTop: 0,
+      },
+      writerToken: "browser", recovered: false, warning: null,
+    }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedAssetIds: [asset.id] }), "browser", expect.any(Number),
+    ));
+    expect(screen.getByRole("button", { name: "取消选择 晚霞.png" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "选择 海边.png" })).toBeInTheDocument();
+  });
+
+  it("reports session save failures without interrupting browsing", async () => {
+    vi.spyOn(sessionApi, "savePersistentPhotoSession").mockRejectedValue(new Error("disk full"));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    render(<App />);
+    expect(await screen.findByText(/无法保存当前会话：disk full/)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "选择 晚霞.png" })).toBeInTheDocument();
+  });
+
+  it("restores a deep grid position and opens the matching photo in single view", async () => {
+    writePhotoSession({
+      version: 1,
+      catalogId: "browser-local-catalog",
+      root: { kind: "source", identityKey: library.sourceIdentityKey },
+      query: createAssetQueryV1(library.id, 120),
+      viewMode: "grid",
+      activeAssetId: thirdAsset.id,
+      selectedAssetIds: [],
+      gridScrollTop: 8123,
+    });
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssetPosition.mockResolvedValue(240);
+    api.fetchAssetMembership.mockResolvedValue(thirdAsset);
+    api.fetchAssets.mockImplementation(({ page, pageSize }: { page: number; pageSize: number }) =>
+      Promise.resolve({ items: page === 3 ? [thirdAsset] : [asset, secondAsset], total: 241, page, pageSize }),
+    );
+    const user = userEvent.setup();
+    render(<App />);
+
+    await waitFor(() => expect(document.querySelector(".grid-workspace-results")).toHaveProperty("scrollTop", 8123));
+    await waitFor(() => expect(api.fetchAssetMembership).toHaveBeenCalledWith(expect.anything(), thirdAsset.id));
+    await user.click(screen.getByRole("button", { name: "单图预览" }));
+    await waitFor(() => expect(document.querySelector(".single-workspace img")).toHaveAttribute("alt", thirdAsset.fileName));
+    await waitFor(() => expect(api.fetchAssets).toHaveBeenCalledWith(expect.objectContaining({ page: 3 })));
+  });
+
+  it("restores only selected photos belonging to the saved catalog and source", async () => {
+    writePhotoSession({
+      version: 1,
+      catalogId: "browser-local-catalog",
+      root: { kind: "source", identityKey: library.sourceIdentityKey },
+      query: createAssetQueryV1(library.id, 200),
+      viewMode: "grid",
+      activeAssetId: asset.id,
+      selectedAssetIds: [asset.id, 90001],
+      gridScrollTop: 0,
+    });
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 });
+    api.fetchMatchingAssetIds.mockResolvedValue([asset.id, secondAsset.id]);
+    api.fetchAssetPosition.mockResolvedValue(0);
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "取消选择 晚霞.png" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText(/有 1 张已选照片无法在当前图库找到/)).toBeInTheDocument();
+    expect(api.fetchMatchingAssetIds).toHaveBeenCalledWith(expect.objectContaining({ libraryId: library.id }));
+  });
+
+  it("does not restore or overwrite a session from another catalog", async () => {
+    const saved = {
+      version: 1 as const,
+      catalogId: "other-catalog",
+      root: { kind: "source" as const, identityKey: library.sourceIdentityKey },
+      query: createAssetQueryV1(library.id, 200),
+      viewMode: "grid" as const,
+      activeAssetId: asset.id,
+      selectedAssetIds: [asset.id],
+      gridScrollTop: 0,
+    };
+    writePhotoSession(saved);
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset], total: 1, page: 1, pageSize: 200 });
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "选择 晚霞.png" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消选择 晚霞.png" })).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem(SESSION_STORAGE_KEY)!)).toEqual(saved);
+    expect(api.fetchMatchingAssetIds).not.toHaveBeenCalled();
+  });
+
+  it("advances after a successful single-photo mark and stays on the last photo", async () => {
+    window.localStorage.setItem("photo-organizer-settings", JSON.stringify({ autoAdvanceAfterMark: true }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: asset.fileName }));
+    await user.click(screen.getByRole("button", { name: "单图预览" }));
+    const details = await screen.findByRole("complementary", { name: "图片详情" });
+    await user.click(within(details).getByRole("button", { name: "3 星" }));
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenCalledWith(asset.id, 3));
+    await waitFor(() => expect(document.querySelector(".single-workspace img")).toHaveAttribute("alt", secondAsset.fileName));
+    await user.click(within(screen.getByRole("complementary", { name: "图片详情" })).getByRole("button", { name: "4 星" }));
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenCalledWith(secondAsset.id, 4));
+    expect(document.querySelector(".single-workspace img")).toHaveAttribute("alt", secondAsset.fileName);
+  });
+
+  it("keeps the latest mark and does not advance when the mark is cleared", async () => {
+    window.localStorage.setItem("photo-organizer-settings", JSON.stringify({ autoAdvanceAfterMark: true }));
+    let finishFirst!: () => void;
+    api.updateAssetRating.mockImplementationOnce(() => new Promise((resolve) => {
+      finishFirst = () => resolve(null);
+    }));
+    api.fetchLibraries.mockResolvedValue([library]);
+    api.fetchAssets.mockResolvedValue({ items: [asset, secondAsset], total: 2, page: 1, pageSize: 200 });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await screen.findByRole("button", { name: asset.fileName }));
+    await user.click(screen.getByRole("button", { name: "单图预览" }));
+    const details = await screen.findByRole("complementary", { name: "图片详情" });
+    await user.click(within(details).getByRole("button", { name: "3 星" }));
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenCalledWith(asset.id, 3));
+    await user.click(within(details).getByRole("button", { name: "3 星" }));
+    await act(async () => finishFirst());
+    await waitFor(() => expect(api.updateAssetRating).toHaveBeenLastCalledWith(asset.id, 0));
+    expect(document.querySelector(".single-workspace img")).toHaveAttribute("alt", asset.fileName);
   });
 });

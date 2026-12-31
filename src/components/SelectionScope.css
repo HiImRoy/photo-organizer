@@ -1,0 +1,57 @@
+.photo-app .selection-scope-bar {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  color: var(--text);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.photo-app .selection-scope-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.photo-app .selection-scope-bar .topbar-selection-actions {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  order: 2;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.photo-app .selection-scope-bar .topbar-selection-actions > button.tool-button,
+.photo-app :is(.import-library-dialog, .selection-scope-bar) .dialog-actions > button {
+  box-sizing: border-box;
+  flex: 0 0 auto;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  padding: 0 8px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.photo-app .selection-scope-bar .topbar-selection-actions > button.tool-button:hover:not(:disabled),
+.photo-app .selection-scope-bar .topbar-selection-actions > button.tool-button.is-active {
+  background: var(--panel-raised);
+  border-color: var(--line-visible);
+}
+
+.photo-app .selection-scope-bar .topbar-selection-actions > button.tool-button {
+  padding-inline: 6px;
+}
+
+.photo-app .selection-scope-bar .selection-count {
+  order: 0;
+}

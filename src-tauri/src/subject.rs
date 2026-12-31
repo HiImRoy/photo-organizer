@@ -9,27 +9,41 @@ use sha2::{Digest, Sha256};
 
 use crate::semantic::{ExecutionBackend, ModelMetadata, SemanticError, SemanticLabelDescriptor};
 
-pub const MODEL_NAME: &str = "PicoDet-S-COCO";
-pub const MODEL_VERSION: &str = "onnx-2026-08-10";
-pub const ANALYSIS_VERSION: &str = "photo-organizer-subject-picodet-yunet-v3";
-pub const TAXONOMY_VERSION: &str = "photo-organizer-subject-tags-v4";
-pub const MODEL_FILE: &str = "picodet_s_320_lcnet_postprocessed.onnx";
+pub const MODEL_NAME: &str = "YOLO11l-COCO";
+pub const MODEL_VERSION: &str = "onnx-640-2026-12-09";
+pub const ANALYSIS_VERSION: &str = "photo-organizer-subject-yolo11l-yunet-v7";
+pub const TAXONOMY_VERSION: &str = "photo-organizer-subject-tags-v6";
+// Previous generation: PicoDet-S with the 10-tag taxonomy. These constants are
+// only used to clean up pre-migration rows; they are never surfaced again.
+pub const LEGACY_MODEL_NAME: &str = "PicoDet-S-COCO";
+pub const LEGACY_MODEL_VERSION: &str = "onnx-2026-08-10";
+pub const LEGACY_ANALYSIS_VERSION: &str = "photo-organizer-subject-picodet-yunet-v4";
+pub const LEGACY_TAXONOMY_VERSION: &str = "photo-organizer-subject-tags-v5";
+pub const MODEL_FILE: &str = "yolo11l_640.onnx";
 pub const LABELS_FILE: &str = "coco80.txt";
-pub const MODEL_SHA256: &str = "09fc88131be8ad224f13739a5cf8fc838600d76a77539af7f0400fa90506c5f3";
+pub const MODEL_SHA256: &str = "bbda00a6837332d5a747c0b70e0fec67bedea299b526dccb7489aa37b99159b5";
 pub const FACE_MODEL_NAME: &str = "YuNet-FaceDetector";
 pub const FACE_MODEL_VERSION: &str = "onnx-2023mar";
 pub const FACE_MODEL_FILE: &str = "face_detection_yunet_2023mar.onnx";
 pub const FACE_MODEL_SHA256: &str =
     "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4";
 
-const PICO_IMAGE_SIZE: usize = 320;
+const YOLO_IMAGE_SIZE: usize = 640;
+/// Ultralytics letterbox padding colour (RGB).
+const YOLO_LETTERBOX_FILL: u8 = 114;
+/// Per-class greedy NMS threshold, matching the Ultralytics default.
+const YOLO_NMS_IOU_THRESHOLD: f32 = 0.45;
+const YOLO_MAX_DETECTIONS: usize = 300;
 // YuNet's official 2023mar export has a fixed 640×640 input contract.
 const FACE_IMAGE_SIZE: usize = 640;
 const DETECTION_SCORE_THRESHOLD: f32 = 0.40;
 const PERSON_SCORE_THRESHOLD: f32 = 0.45;
 const FACE_SCORE_THRESHOLD: f32 = 0.65;
+/// Anchors that fire for the same face overlap heavily; anything above this
+/// IoU is treated as the same face when counting people.
+const FACE_NMS_IOU_THRESHOLD: f32 = 0.30;
 const MAX_PERSON_CROPS: usize = 4;
-const PERSON_CROP_CACHE_VERSION: &str = "person-crop-v2";
+const PERSON_CROP_CACHE_VERSION: &str = "person-crop-v3";
 const PERSON_CROP_MARGIN_RATIO: f32 = 0.12;
 const MIN_PERSON_CROP_DIMENSION: u32 = 24;
 const COCO_LABEL_COUNT: usize = 80;
@@ -39,9 +53,18 @@ const YUNET_OUTPUT_NAMES: [&str; 12] = [
     "kps_8", "kps_16", "kps_32",
 ];
 
-const ANIMAL_CLASSES: &[usize] = &[14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
-const VEHICLE_CLASSES: &[usize] = &[2, 3, 4, 5, 6, 7, 8];
-const FOOD_CLASSES: &[usize] = &[39, 40, 41, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55];
+const PERSON_CLASS: usize = 0;
+const BICYCLE_CLASS: usize = 1;
+const CAR_CLASS: usize = 2;
+const OTHER_VEHICLE_CLASSES: &[usize] = &[3, 4, 5, 6, 7, 8];
+const BIRD_CLASS: usize = 14;
+const CAT_CLASS: usize = 15;
+const DOG_CLASS: usize = 16;
+const OTHER_ANIMAL_CLASSES: &[usize] = &[17, 18, 19, 20, 21, 22, 23];
+/// Drinkware, tableware and food: COCO 39..=55 (bottle … cake).
+const FOOD_CLASSES: &[usize] = &[
+    39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
+];
 const PLANT_CLASSES: &[usize] = &[58];
 const PERSON_DUPLICATE_IOU_THRESHOLD: f32 = 0.85;
 
@@ -86,7 +109,9 @@ struct SubjectLabelDefinition {
     threshold: f32,
 }
 
-const SUBJECT_LABELS: [SubjectLabelDefinition; 6] = [
+/// Stored subject labels. "未知" is not a label: it is the absence of every
+/// label below and is exposed as a filter in the database layer.
+const SUBJECT_LABELS: [SubjectLabelDefinition; 11] = [
     SubjectLabelDefinition {
         id: "single_person",
         display_name: "单人",
@@ -98,18 +123,43 @@ const SUBJECT_LABELS: [SubjectLabelDefinition; 6] = [
         threshold: PERSON_SCORE_THRESHOLD,
     },
     SubjectLabelDefinition {
-        id: "animal",
-        display_name: "动物",
+        id: "cat",
+        display_name: "猫",
         threshold: DETECTION_SCORE_THRESHOLD,
     },
     SubjectLabelDefinition {
-        id: "vehicle",
-        display_name: "车辆",
+        id: "dog",
+        display_name: "狗",
+        threshold: DETECTION_SCORE_THRESHOLD,
+    },
+    SubjectLabelDefinition {
+        id: "bird",
+        display_name: "鸟",
+        threshold: DETECTION_SCORE_THRESHOLD,
+    },
+    SubjectLabelDefinition {
+        id: "other_animal",
+        display_name: "其他动物",
+        threshold: DETECTION_SCORE_THRESHOLD,
+    },
+    SubjectLabelDefinition {
+        id: "car",
+        display_name: "汽车",
+        threshold: DETECTION_SCORE_THRESHOLD,
+    },
+    SubjectLabelDefinition {
+        id: "bicycle",
+        display_name: "自行车",
+        threshold: DETECTION_SCORE_THRESHOLD,
+    },
+    SubjectLabelDefinition {
+        id: "other_vehicle",
+        display_name: "其他交通工具",
         threshold: DETECTION_SCORE_THRESHOLD,
     },
     SubjectLabelDefinition {
         id: "food",
-        display_name: "食物",
+        display_name: "美食",
         threshold: DETECTION_SCORE_THRESHOLD,
     },
     SubjectLabelDefinition {
@@ -305,7 +355,6 @@ pub struct SubjectModel {
     inference_lock: Mutex<()>,
     detector: Mutex<Session>,
     detector_input_name: String,
-    scale_factor_input_name: String,
     detector_output_name: String,
     face_detector: Option<Mutex<Session>>,
     face_input_name: Option<String>,
@@ -361,9 +410,8 @@ impl SubjectModel {
         }
         crate::semantic::initialize_ort(runtime_path)?;
 
-        let detector = create_session(&model_path, "PicoDet", backend)?;
-        let (detector_input_name, scale_factor_input_name, detector_output_name) =
-            validate_picodet_contract(&detector)?;
+        let detector = create_session(&model_path, "YOLO11l", backend)?;
+        let (detector_input_name, detector_output_name) = validate_yolo_contract(&detector)?;
 
         let face_model_path = face_model_dir.join(FACE_MODEL_FILE);
         let face_load = crate::semantic::verify_sha256(&face_model_path, FACE_MODEL_SHA256)
@@ -407,7 +455,6 @@ impl SubjectModel {
             inference_lock: Mutex::new(()),
             detector: Mutex::new(detector),
             detector_input_name,
-            scale_factor_input_name,
             detector_output_name,
             face_detector,
             face_input_name,
@@ -461,8 +508,8 @@ impl SubjectModel {
     fn rebuild_cpu_sessions(&self) -> Result<(), SemanticError> {
         verify_subject_model_resources(&self.detector_model_path, self.face_model_path.as_deref())?;
         let cpu_detector =
-            create_session(&self.detector_model_path, "PicoDet", ExecutionBackend::Cpu)?;
-        validate_picodet_contract(&cpu_detector)?;
+            create_session(&self.detector_model_path, "YOLO11l", ExecutionBackend::Cpu)?;
+        validate_yolo_contract(&cpu_detector)?;
 
         let cpu_face_detector = self
             .face_model_path
@@ -491,40 +538,35 @@ impl SubjectModel {
         let mut results = Vec::with_capacity(images.len());
         for path in images {
             let rgb = load_subject_thumbnail(path)?;
-            let pico_pixels = preprocess_pico(&rgb);
+            let letterbox = letterbox_for(&rgb);
+            let yolo_pixels = preprocess_yolo(&rgb, &letterbox);
             let detections = {
                 let input = Tensor::from_array((
-                    [1_usize, 3, PICO_IMAGE_SIZE, PICO_IMAGE_SIZE],
-                    pico_pixels.into_boxed_slice(),
+                    [1_usize, 3, YOLO_IMAGE_SIZE, YOLO_IMAGE_SIZE],
+                    yolo_pixels.into_boxed_slice(),
                 ))
                 .map_err(crate::semantic::inference_error)?;
-                let scale_factor =
-                    Tensor::from_array(([1_usize, 2], vec![1.0_f32, 1.0_f32].into_boxed_slice()))
-                        .map_err(crate::semantic::inference_error)?;
                 let mut detector = self.detector.lock();
                 let outputs = detector
-                    .run(ort::inputs! {
-                        self.detector_input_name.as_str() => input,
-                        self.scale_factor_input_name.as_str() => scale_factor,
-                    })
+                    .run(ort::inputs! { self.detector_input_name.as_str() => input })
                     .map_err(|error| {
-                        SemanticError::Inference(format!("PicoDet 执行失败：{error}"))
+                        SemanticError::Inference(format!("YOLO11l 执行失败：{error}"))
                     })?;
                 let output = outputs
                     .get(self.detector_output_name.as_str())
                     .ok_or_else(|| {
                         SemanticError::Inference(format!(
-                            "PicoDet output is missing: {}",
+                            "YOLO11l output is missing: {}",
                             self.detector_output_name
                         ))
                     })?;
                 let (shape, data) = output
                     .try_extract_tensor::<f32>()
                     .map_err(crate::semantic::inference_error)?;
-                parse_picodet_output(shape.as_ref(), data)
-            }?;
+                parse_yolo_output(shape.as_ref(), data, &letterbox)?
+            };
 
-            let face_score = match (
+            let faces = match (
                 &self.face_detector,
                 &self.face_input_name,
                 &self.face_output_names,
@@ -556,11 +598,16 @@ impl SubjectModel {
                     }
                     parse_yunet_outputs(&blobs)?
                 }
-                _ => 0.0,
+                _ => FaceSummary::default(),
             };
-            let mut output = aggregate_subjects(&detections, face_score);
-            output.person_crops =
-                build_person_crops(&rgb, path, &distinct_person_detections(&detections));
+            let mut output = aggregate_subjects(&detections, faces);
+            // Crops only exist to support a person label, so images without a
+            // face skip the extra writes entirely.
+            output.person_crops = if faces.count > 0 {
+                build_person_crops(&rgb, path, &distinct_person_detections(&detections))
+            } else {
+                Vec::new()
+            };
             results.push(output);
         }
         Ok(results)
@@ -580,12 +627,12 @@ impl SubjectClassifier for SubjectModel {
         let (base_status, base_message) = if self.face_detector.is_some() {
             (
                 "ready",
-                "PicoDet 主体检测与 YuNet 人像辅助模型均已就绪；结果仅基于缩略图。",
+                "YOLO11l 主体检测与 YuNet 人脸检测均已就绪；人物标签只给有人脸的人像照，结果仅基于缩略图。",
             )
         } else {
             (
                 "partial",
-                "PicoDet 主体检测已就绪；YuNet 人像辅助模型不可用，人像标签将暂不生成。",
+                "YOLO11l 主体检测已就绪；YuNet 人脸检测不可用，人物标签将暂不生成。",
             )
         };
         let backend_state = self.backend_state.lock().clone();
@@ -690,7 +737,7 @@ fn model_metadata(installed: bool, size: Option<u64>) -> ModelMetadata {
         name: MODEL_NAME.into(),
         version: MODEL_VERSION.into(),
         analysis_version: ANALYSIS_VERSION.into(),
-        license: Some("Apache-2.0".into()),
+        license: Some("AGPL-3.0".into()),
         installed,
         model_size_bytes: size,
         model_sha256: Some(MODEL_SHA256.into()),
@@ -762,7 +809,7 @@ fn validate_yunet_contract(session: &Session) -> Result<(String, Vec<String>), S
     }
 }
 
-fn validate_picodet_contract(session: &Session) -> Result<(String, String, String), SemanticError> {
+fn validate_yolo_contract(session: &Session) -> Result<(String, String), SemanticError> {
     let inputs = session
         .inputs()
         .iter()
@@ -773,31 +820,70 @@ fn validate_picodet_contract(session: &Session) -> Result<(String, String, Strin
         .iter()
         .map(|outlet| outlet.name().to_owned())
         .collect::<Vec<_>>();
-    let image = inputs.iter().find(|name| name.as_str() == "image").cloned();
-    let scale_factor = inputs
+    let image = inputs
         .iter()
-        .find(|name| name.as_str() == "scale_factor")
+        .find(|name| name.as_str() == "images")
         .cloned();
-    let output = outputs.first().cloned();
-    match (image, scale_factor, output) {
-        (Some(image), Some(scale_factor), Some(output)) => Ok((image, scale_factor, output)),
+    let output = outputs
+        .iter()
+        .find(|name| name.as_str() == "output0")
+        .cloned();
+    match (image, output) {
+        (Some(image), Some(output)) => Ok((image, output)),
         _ => Err(SemanticError::Inference(format!(
-            "PicoDet ONNX contract mismatch: inputs={inputs:?}, outputs={outputs:?}"
+            "YOLO11l ONNX contract mismatch: inputs={inputs:?}, outputs={outputs:?}"
         ))),
     }
 }
 
-fn preprocess_pico(image: &image::RgbImage) -> Vec<f32> {
-    let resized = image::imageops::resize(
-        image,
-        PICO_IMAGE_SIZE as u32,
-        PICO_IMAGE_SIZE as u32,
-        FilterType::Triangle,
-    );
-    let mut values = Vec::with_capacity(3 * PICO_IMAGE_SIZE * PICO_IMAGE_SIZE);
+/// Letterbox geometry for one analysis thumbnail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Letterbox {
+    /// Uniform scale applied to the source image.
+    scale: f32,
+    /// Left padding in model-input pixels.
+    pad_x: f32,
+    /// Top padding in model-input pixels.
+    pad_y: f32,
+    source_width: u32,
+    source_height: u32,
+}
+
+fn letterbox_for(image: &image::RgbImage) -> Letterbox {
+    let width = image.width().max(1);
+    let height = image.height().max(1);
+    let scale = (YOLO_IMAGE_SIZE as f32 / width as f32).min(YOLO_IMAGE_SIZE as f32 / height as f32);
+    let scaled_width = (width as f32 * scale).round().max(1.0);
+    let scaled_height = (height as f32 * scale).round().max(1.0);
+    Letterbox {
+        scale,
+        // Ultralytics centres the padded image; mirror that rounding.
+        pad_x: ((YOLO_IMAGE_SIZE as f32 - scaled_width) / 2.0 - 0.1).round(),
+        pad_y: ((YOLO_IMAGE_SIZE as f32 - scaled_height) / 2.0 - 0.1).round(),
+        source_width: width,
+        source_height: height,
+    }
+}
+
+fn preprocess_yolo(image: &image::RgbImage, letterbox: &Letterbox) -> Vec<f32> {
+    let scaled_width = ((image.width() as f32 * letterbox.scale).round() as u32).max(1);
+    let scaled_height = ((image.height() as f32 * letterbox.scale).round() as u32).max(1);
+    let resized = image::imageops::resize(image, scaled_width, scaled_height, FilterType::Triangle);
+    let size = YOLO_IMAGE_SIZE;
+    let mut values = vec![f32::from(YOLO_LETTERBOX_FILL) / 255.0; 3 * size * size];
+    let offset_x = letterbox.pad_x.max(0.0) as usize;
+    let offset_y = letterbox.pad_y.max(0.0) as usize;
     for channel in 0..3 {
-        for pixel in resized.pixels() {
-            values.push(f32::from(pixel[channel]) / 255.0);
+        let plane = channel * size * size;
+        for (index, pixel) in resized.pixels().enumerate() {
+            let row = index / scaled_width as usize;
+            let column = index % scaled_width as usize;
+            let target_row = row + offset_y;
+            let target_column = column + offset_x;
+            if target_row >= size || target_column >= size {
+                continue;
+            }
+            values[plane + target_row * size + target_column] = f32::from(pixel[channel]) / 255.0;
         }
     }
     values
@@ -821,6 +907,16 @@ fn preprocess_yunet(image: &image::RgbImage) -> Vec<f32> {
     values
 }
 
+/// Distinct faces YuNet found in one thumbnail, after NMS.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct FaceSummary {
+    /// Highest face score, `0.0` when no face was found.
+    pub(crate) best_score: f32,
+    /// Second highest face score, `0.0` when fewer than two faces were found.
+    pub(crate) second_score: f32,
+    pub(crate) count: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Detection {
     class_id: usize,
@@ -828,38 +924,96 @@ struct Detection {
     bbox: [f32; 4],
 }
 
-fn parse_picodet_output(shape: &[i64], data: &[f32]) -> Result<Vec<Detection>, SemanticError> {
-    if shape.last().copied() != Some(6) || !data.len().is_multiple_of(6) {
+fn parse_yolo_output(
+    shape: &[i64],
+    data: &[f32],
+    letterbox: &Letterbox,
+) -> Result<Vec<Detection>, SemanticError> {
+    let rows = 4 + COCO_LABEL_COUNT;
+    if shape.len() != 3 || shape[0] != 1 || shape[1] as usize != rows {
         return Err(SemanticError::Inference(format!(
-            "unexpected PicoDet output shape {shape:?}; expected [..., 6]"
+            "unexpected YOLO11l output shape {shape:?}; expected [1, {rows}, anchors]"
         )));
     }
-    let mut detections = Vec::new();
-    for row in data.chunks_exact(6) {
-        let class_id = row[0].round();
-        let score = row[1];
-        if !class_id.is_finite()
-            || class_id < 0.0
-            || class_id >= COCO_LABEL_COUNT as f32
-            || !score.is_finite()
-            || score < DETECTION_SCORE_THRESHOLD
+    let anchors = shape[2] as usize;
+    if anchors == 0 || data.len() != rows * anchors {
+        return Err(SemanticError::Inference(format!(
+            "unexpected YOLO11l output length {}; expected {}",
+            data.len(),
+            rows * anchors
+        )));
+    }
+
+    let mut candidates = Vec::new();
+    for anchor in 0..anchors {
+        let mut class_id = 0_usize;
+        let mut score = f32::MIN;
+        for candidate_class in 0..COCO_LABEL_COUNT {
+            let value = data[(4 + candidate_class) * anchors + anchor];
+            if value > score {
+                score = value;
+                class_id = candidate_class;
+            }
+        }
+        if !score.is_finite() || score < DETECTION_SCORE_THRESHOLD {
+            continue;
+        }
+        let center_x = data[anchor];
+        let center_y = data[anchors + anchor];
+        let width = data[2 * anchors + anchor];
+        let height = data[3 * anchors + anchor];
+        if [center_x, center_y, width, height]
+            .iter()
+            .any(|value| !value.is_finite())
+            || width <= 0.0
+            || height <= 0.0
         {
             continue;
         }
-        let bbox = [row[2], row[3], row[4], row[5]];
-        if bbox.iter().any(|value| !value.is_finite()) || bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+        // Model-input pixels -> source thumbnail pixels.
+        let left = ((center_x - width / 2.0) - letterbox.pad_x) / letterbox.scale;
+        let top = ((center_y - height / 2.0) - letterbox.pad_y) / letterbox.scale;
+        let right = ((center_x + width / 2.0) - letterbox.pad_x) / letterbox.scale;
+        let bottom = ((center_y + height / 2.0) - letterbox.pad_y) / letterbox.scale;
+        let bbox = [
+            left.clamp(0.0, letterbox.source_width as f32),
+            top.clamp(0.0, letterbox.source_height as f32),
+            right.clamp(0.0, letterbox.source_width as f32),
+            bottom.clamp(0.0, letterbox.source_height as f32),
+        ];
+        if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
             continue;
         }
-        detections.push(Detection {
-            class_id: class_id as usize,
+        candidates.push(Detection {
+            class_id,
             score,
             bbox,
         });
     }
-    Ok(detections)
+
+    Ok(non_max_suppression(candidates))
 }
 
-fn parse_yunet_outputs(blobs: &[(Vec<i64>, Vec<f32>)]) -> Result<f32, SemanticError> {
+/// Greedy per-class NMS, matching the Ultralytics default IoU threshold.
+fn non_max_suppression(mut candidates: Vec<Detection>) -> Vec<Detection> {
+    candidates.sort_by(|left, right| right.score.total_cmp(&left.score));
+    let mut kept: Vec<Detection> = Vec::with_capacity(candidates.len().min(YOLO_MAX_DETECTIONS));
+    for candidate in candidates {
+        if kept.len() >= YOLO_MAX_DETECTIONS {
+            break;
+        }
+        let suppressed = kept.iter().any(|kept_detection| {
+            kept_detection.class_id == candidate.class_id
+                && bbox_iou(&kept_detection.bbox, &candidate.bbox) > YOLO_NMS_IOU_THRESHOLD
+        });
+        if !suppressed {
+            kept.push(candidate);
+        }
+    }
+    kept
+}
+
+fn parse_yunet_outputs(blobs: &[(Vec<i64>, Vec<f32>)]) -> Result<FaceSummary, SemanticError> {
     if blobs.len() != YUNET_OUTPUT_NAMES.len() {
         return Err(SemanticError::Inference(format!(
             "YuNet returned {} outputs; expected {}",
@@ -867,7 +1021,7 @@ fn parse_yunet_outputs(blobs: &[(Vec<i64>, Vec<f32>)]) -> Result<f32, SemanticEr
             YUNET_OUTPUT_NAMES.len()
         )));
     }
-    let mut best_score = 0.0_f32;
+    let mut candidates: Vec<(f32, [f32; 4])> = Vec::new();
     for (stride_index, stride) in YUNET_STRIDES.iter().enumerate() {
         let rows = FACE_IMAGE_SIZE / stride;
         let cols = FACE_IMAGE_SIZE / stride;
@@ -879,9 +1033,9 @@ fn parse_yunet_outputs(blobs: &[(Vec<i64>, Vec<f32>)]) -> Result<f32, SemanticEr
         for index in 0..count {
             // This is the same decode used by OpenCV's FaceDetectorYN:
             // clamp class/objectness probabilities, combine them, then use
-            // the anchor-grid offsets for the box and landmarks. The box and
-            // landmarks are intentionally discarded after decoding because
-            // this product only needs an anonymous single-person signal.
+            // the anchor-grid offsets for the box and landmarks. Landmarks
+            // are decoded only to keep the contract honest; this product
+            // never stores them, it only counts distinct faces.
             let cls_score = cls[index].clamp(0.0, 1.0);
             let obj_score = obj[index].clamp(0.0, 1.0);
             let score = (cls_score * obj_score).sqrt();
@@ -890,15 +1044,41 @@ fn parse_yunet_outputs(blobs: &[(Vec<i64>, Vec<f32>)]) -> Result<f32, SemanticEr
             }
             let row = index / cols;
             let col = index % cols;
-            let _x = ((col as f32 + bbox[index * 4]) * *stride as f32)
-                - bbox[index * 4 + 2].exp() * *stride as f32 / 2.0;
-            let _y = ((row as f32 + bbox[index * 4 + 1]) * *stride as f32)
-                - bbox[index * 4 + 3].exp() * *stride as f32 / 2.0;
+            let width = bbox[index * 4 + 2].exp() * *stride as f32;
+            let height = bbox[index * 4 + 3].exp() * *stride as f32;
+            let left = ((col as f32 + bbox[index * 4]) * *stride as f32) - width / 2.0;
+            let top = ((row as f32 + bbox[index * 4 + 1]) * *stride as f32) - height / 2.0;
             let _landmark_anchor = kps[index * 10];
-            best_score = best_score.max(score);
+            if ![left, top, width, height]
+                .iter()
+                .all(|value| value.is_finite())
+                || width <= 0.0
+                || height <= 0.0
+            {
+                continue;
+            }
+            candidates.push((score, [left, top, left + width, top + height]));
         }
     }
-    Ok(best_score)
+
+    // Several anchors fire for the same face, so the raw count would inflate
+    // "multiple people". Greedy NMS keeps one box per face.
+    candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
+    let mut kept: Vec<(f32, [f32; 4])> = Vec::new();
+    for candidate in candidates {
+        if kept
+            .iter()
+            .all(|existing| bbox_iou(&existing.1, &candidate.1) < FACE_NMS_IOU_THRESHOLD)
+        {
+            kept.push(candidate);
+        }
+    }
+
+    Ok(FaceSummary {
+        best_score: kept.first().map(|face| face.0).unwrap_or(0.0),
+        second_score: kept.get(1).map(|face| face.0).unwrap_or(0.0),
+        count: kept.len(),
+    })
 }
 
 fn checked_yunet_blob<'a>(
@@ -918,41 +1098,39 @@ fn checked_yunet_blob<'a>(
     Ok(data)
 }
 
-fn aggregate_subjects(detections: &[Detection], face_score: f32) -> SubjectAnalysisOutput {
+/// Person labels are portrait-only: a label exists when YuNet found at least
+/// one clear face. Back views, distant people and hands holding objects never
+/// produce a person label, which is also what keeps YOLO11l's hand false
+/// positives out of the library.
+fn aggregate_subjects(detections: &[Detection], faces: FaceSummary) -> SubjectAnalysisOutput {
     let mut class_scores = [0.0_f32; COCO_LABEL_COUNT];
     for detection in detections {
         class_scores[detection.class_id] = class_scores[detection.class_id].max(detection.score);
     }
-    let distinct_persons = distinct_person_detections(detections);
 
     let mut predictions = Vec::new();
-    match distinct_persons.as_slice() {
-        [] if face_score >= FACE_SCORE_THRESHOLD => {
-            // A clear face without a surviving full-body person box is still
-            // useful evidence for the mutually exclusive single-person tag.
-            predictions.push(prediction("single_person", face_score));
+    match faces.count {
+        0 => {}
+        1 => predictions.push(prediction("single_person", faces.best_score)),
+        // The second strongest face is a conservative confidence for the
+        // presence of more than one person.
+        _ => predictions.push(prediction("multiple_people", faces.second_score)),
+    }
+    // Ordered to match SUBJECT_LABELS so callers see a stable label order.
+    for (classes, label_id) in [
+        (&[CAT_CLASS][..], "cat"),
+        (&[DOG_CLASS][..], "dog"),
+        (&[BIRD_CLASS][..], "bird"),
+        (OTHER_ANIMAL_CLASSES, "other_animal"),
+        (&[CAR_CLASS][..], "car"),
+        (&[BICYCLE_CLASS][..], "bicycle"),
+        (OTHER_VEHICLE_CLASSES, "other_vehicle"),
+        (FOOD_CLASSES, "food"),
+        (PLANT_CLASSES, "plant"),
+    ] {
+        if let Some(score) = max_for_classes(&class_scores, classes) {
+            predictions.push(prediction(label_id, score));
         }
-        [] => {}
-        [detection] => {
-            predictions.push(prediction("single_person", detection.score.max(face_score)));
-        }
-        detections => {
-            // The second strongest box is a conservative confidence for the
-            // presence of more than one person.
-            predictions.push(prediction("multiple_people", detections[1].score));
-        }
-    }
-    if let Some(score) = max_for_classes(&class_scores, ANIMAL_CLASSES) {
-        predictions.push(prediction("animal", score));
-    }
-    if let Some(score) = max_for_classes(&class_scores, VEHICLE_CLASSES) {
-        predictions.push(prediction("vehicle", score));
-    }
-    if let Some(score) = max_for_classes(&class_scores, FOOD_CLASSES) {
-        predictions.push(prediction("food", score));
-    }
-    if let Some(score) = max_for_classes(&class_scores, PLANT_CLASSES) {
-        predictions.push(prediction("plant", score));
     }
     SubjectAnalysisOutput {
         predictions,
@@ -963,7 +1141,9 @@ fn aggregate_subjects(detections: &[Detection], face_score: f32) -> SubjectAnaly
 fn distinct_person_detections(detections: &[Detection]) -> Vec<Detection> {
     let mut person_detections = detections
         .iter()
-        .filter(|detection| detection.class_id == 0 && detection.score >= PERSON_SCORE_THRESHOLD)
+        .filter(|detection| {
+            detection.class_id == PERSON_CLASS && detection.score >= PERSON_SCORE_THRESHOLD
+        })
         .copied()
         .collect::<Vec<_>>();
     person_detections.sort_by(|left, right| right.score.total_cmp(&left.score));
@@ -1047,7 +1227,7 @@ fn person_crop_cache_key(
     hasher.update((MAX_PERSON_CROPS as u64).to_le_bytes());
     hasher.update(PERSON_CROP_MARGIN_RATIO.to_bits().to_le_bytes());
     hasher.update(MIN_PERSON_CROP_DIMENSION.to_le_bytes());
-    hasher.update((PICO_IMAGE_SIZE as u64).to_le_bytes());
+    hasher.update((YOLO_IMAGE_SIZE as u64).to_le_bytes());
     hasher.update((index as u64).to_le_bytes());
     hasher.update(image_width.to_le_bytes());
     hasher.update(image_height.to_le_bytes());
@@ -1065,21 +1245,11 @@ fn person_crop_bounds(
     image_width: u32,
     image_height: u32,
 ) -> Option<(u32, u32, u32, u32)> {
-    let normalized = bbox.iter().all(|value| *value >= -1.0 && *value <= 1.5);
-    let scale_x = if normalized {
-        image_width as f32
-    } else {
-        image_width as f32 / PICO_IMAGE_SIZE as f32
-    };
-    let scale_y = if normalized {
-        image_height as f32
-    } else {
-        image_height as f32 / PICO_IMAGE_SIZE as f32
-    };
-    let mut left = bbox[0] * scale_x;
-    let mut top = bbox[1] * scale_y;
-    let mut right = bbox[2] * scale_x;
-    let mut bottom = bbox[3] * scale_y;
+    // Detections are already expressed in source thumbnail pixels.
+    let mut left = bbox[0];
+    let mut top = bbox[1];
+    let mut right = bbox[2];
+    let mut bottom = bbox[3];
     if [left, top, right, bottom]
         .iter()
         .any(|value| !value.is_finite())
@@ -1191,7 +1361,7 @@ mod tests {
     #[test]
     fn subject_catalog_is_non_primary_and_chinese() {
         let catalog = subject_catalog();
-        assert_eq!(catalog.len(), 6);
+        assert_eq!(catalog.len(), 11);
         assert_eq!(
             catalog
                 .iter()
@@ -1200,9 +1370,14 @@ mod tests {
             vec![
                 ("single_person", "单人"),
                 ("multiple_people", "多人"),
-                ("animal", "动物"),
-                ("vehicle", "车辆"),
-                ("food", "食物"),
+                ("cat", "猫"),
+                ("dog", "狗"),
+                ("bird", "鸟"),
+                ("other_animal", "其他动物"),
+                ("car", "汽车"),
+                ("bicycle", "自行车"),
+                ("other_vehicle", "其他交通工具"),
+                ("food", "美食"),
                 ("plant", "植物"),
             ]
         );
@@ -1372,56 +1547,161 @@ mod tests {
                 detection(2, 0.88, [0.0, 0.0, 1.0, 1.0]),
                 detection(16, 0.79, [0.0, 0.0, 1.0, 1.0]),
             ],
-            0.82,
+            FaceSummary {
+                best_score: 0.82,
+                second_score: 0.71,
+                count: 2,
+            },
         );
         let labels = output
             .predictions
             .iter()
             .map(|prediction| prediction.label_id.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(labels, &["multiple_people", "animal", "vehicle"]);
+        assert_eq!(labels, &["multiple_people", "dog", "car"]);
     }
 
     #[test]
-    fn person_labels_are_mutually_exclusive_and_face_fallback_is_single_person() {
-        let one_person = aggregate_subjects(&[detection(0, 0.91, [0.0, 0.0, 1.0, 1.0])], 0.82);
+    fn focused_coco_classes_match_the_bundled_order_and_keep_broad_tags() {
+        let coco_labels = include_str!("../resources/models/subject-yolo11l/coco80.txt")
+            .lines()
+            .collect::<Vec<_>>();
+        assert_eq!(coco_labels[PERSON_CLASS], "person");
+        assert_eq!(coco_labels[BICYCLE_CLASS], "bicycle");
+        assert_eq!(coco_labels[CAR_CLASS], "car");
+        assert_eq!(coco_labels[BIRD_CLASS], "bird");
+        assert_eq!(coco_labels[CAT_CLASS], "cat");
+        assert_eq!(coco_labels[DOG_CLASS], "dog");
+        assert_eq!(coco_labels[PLANT_CLASSES[0]], "potted plant");
+        assert_eq!(coco_labels[FOOD_CLASSES[0]], "bottle");
+        assert_eq!(coco_labels[FOOD_CLASSES[FOOD_CLASSES.len() - 1]], "cake");
+
+        let output = aggregate_subjects(
+            &[
+                detection(CAT_CLASS, 0.72, [0.0, 0.0, 0.3, 0.4]),
+                detection(DOG_CLASS, 0.81, [0.35, 0.0, 0.7, 0.5]),
+                detection(BICYCLE_CLASS, 0.68, [0.0, 0.5, 0.8, 1.0]),
+                detection(PLANT_CLASSES[0], 0.79, [0.8, 0.5, 1.0, 1.0]),
+            ],
+            FaceSummary::default(),
+        );
+        let labels = output
+            .predictions
+            .iter()
+            .map(|prediction| prediction.label_id.as_str())
+            .collect::<Vec<_>>();
+        for expected in ["cat", "dog", "bicycle", "plant"] {
+            assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+        }
+        assert!(!labels.contains(&"other_animal"), "{labels:?}");
+        assert!(!labels.contains(&"other_vehicle"), "{labels:?}");
+
+        let boundary = aggregate_subjects(
+            &[
+                detection(CAT_CLASS, DETECTION_SCORE_THRESHOLD, [0.0, 0.0, 0.4, 0.4]),
+                detection(
+                    DOG_CLASS,
+                    DETECTION_SCORE_THRESHOLD - 0.01,
+                    [0.5, 0.5, 0.8, 0.8],
+                ),
+            ],
+            FaceSummary::default(),
+        );
+        assert!(
+            boundary
+                .predictions
+                .iter()
+                .any(|label| label.label_id == "cat")
+        );
+        assert!(
+            !boundary
+                .predictions
+                .iter()
+                .any(|label| label.label_id == "dog")
+        );
+    }
+
+    #[test]
+    fn broad_groups_exclude_their_focused_members() {
+        let output = aggregate_subjects(
+            &[
+                detection(BIRD_CLASS, 0.80, [0.0, 0.0, 0.2, 0.2]),
+                detection(OTHER_ANIMAL_CLASSES[0], 0.75, [0.3, 0.0, 0.6, 0.4]),
+                detection(OTHER_VEHICLE_CLASSES[0], 0.70, [0.0, 0.5, 0.5, 0.9]),
+                detection(FOOD_CLASSES[3], 0.66, [0.6, 0.5, 0.9, 0.9]),
+            ],
+            FaceSummary::default(),
+        );
+        let labels = output
+            .predictions
+            .iter()
+            .map(|prediction| prediction.label_id.as_str())
+            .collect::<Vec<_>>();
         assert_eq!(
-            one_person
+            labels,
+            &["bird", "other_animal", "other_vehicle", "food"],
+            "cutlery must land in 美食"
+        );
+    }
+
+    #[test]
+    fn person_labels_come_only_from_faces() {
+        // A person box without a face is a back view, a distant figure or a
+        // hand holding an object: none of them is a portrait.
+        let back_view = aggregate_subjects(
+            &[detection(0, 0.91, [0.0, 0.0, 1.0, 1.0])],
+            FaceSummary::default(),
+        );
+        assert!(
+            back_view.predictions.is_empty(),
+            "{:?}",
+            back_view.predictions
+        );
+
+        let one_face = aggregate_subjects(
+            &[detection(0, 0.91, [0.0, 0.0, 1.0, 1.0])],
+            FaceSummary {
+                best_score: 0.82,
+                second_score: 0.0,
+                count: 1,
+            },
+        );
+        assert_eq!(
+            one_face
                 .predictions
                 .iter()
                 .map(|prediction| prediction.label_id.as_str())
                 .collect::<Vec<_>>(),
             vec!["single_person"]
         );
+        assert_eq!(one_face.predictions[0].similarity, 0.82);
 
-        let face_only = aggregate_subjects(&[], 0.82);
-        assert_eq!(face_only.predictions[0].label_id, "single_person");
-        assert!(
-            !face_only
-                .predictions
-                .iter()
-                .any(|prediction| prediction.label_id == "multiple_people")
+        let two_faces = aggregate_subjects(
+            &[],
+            FaceSummary {
+                best_score: 0.90,
+                second_score: 0.74,
+                count: 2,
+            },
         );
+        assert_eq!(two_faces.predictions.len(), 1);
+        assert_eq!(two_faces.predictions[0].label_id, "multiple_people");
+        // The weaker face carries the confidence, so one clear face beside a
+        // doubtful one cannot claim "multiple people" on its own.
+        assert_eq!(two_faces.predictions[0].similarity, 0.74);
     }
 
     #[test]
-    fn overlapping_person_boxes_do_not_count_the_same_person_twice() {
+    fn person_boxes_alone_never_create_a_person_label() {
         let output = aggregate_subjects(
             &[
                 detection(0, 0.91, [0.0, 0.0, 1.0, 1.0]),
                 detection(0, 0.86, [0.02, 0.02, 0.98, 0.98]),
             ],
-            0.0,
+            FaceSummary::default(),
         );
 
-        assert_eq!(
-            output
-                .predictions
-                .iter()
-                .map(|prediction| prediction.label_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["single_person"]
-        );
+        assert!(output.predictions.is_empty(), "{:?}", output.predictions);
     }
 
     #[test]
@@ -1431,8 +1711,8 @@ mod tests {
         let image = image::RgbImage::from_fn(180, 160, |x, y| {
             image::Rgb([x as u8, y as u8, (x.wrapping_add(y)) as u8])
         });
-        let first_detection = detection(0, 0.91, [0.10, 0.10, 0.45, 0.90]);
-        let changed_detection = detection(0, 0.91, [0.55, 0.15, 0.95, 0.80]);
+        let first_detection = detection(0, 0.91, [10.0, 10.0, 80.0, 140.0]);
+        let changed_detection = detection(0, 0.91, [90.0, 15.0, 170.0, 130.0]);
 
         let first = build_person_crops(&image, &source_path, &[first_detection]);
         let repeated = build_person_crops(&image, &source_path, &[first_detection]);
@@ -1449,7 +1729,10 @@ mod tests {
 
     #[test]
     fn ordinary_objects_cannot_create_a_person_label() {
-        let output = aggregate_subjects(&[detection(2, 0.99, [0.0, 0.0, 1.0, 1.0])], 0.0);
+        let output = aggregate_subjects(
+            &[detection(2, 0.99, [0.0, 0.0, 1.0, 1.0])],
+            FaceSummary::default(),
+        );
 
         assert_eq!(
             output
@@ -1457,15 +1740,126 @@ mod tests {
                 .iter()
                 .map(|prediction| prediction.label_id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["vehicle"]
+            vec!["car"]
         );
     }
 
     #[test]
-    fn unsupported_detections_are_ignored() {
-        let output = parse_picodet_output(&[1, 2, 6], &[100.0, 0.9, 0.0, 0.0, 1.0, 1.0])
-            .expect("valid shape");
-        assert_eq!(output.len(), 0);
+    fn letterbox_keeps_the_long_edge_at_model_size() {
+        let landscape = letterbox_for(&image::RgbImage::new(640, 480));
+        assert_eq!(landscape.scale, 1.0);
+        assert_eq!(landscape.pad_x, 0.0);
+        assert_eq!(landscape.pad_y, 80.0);
+
+        let portrait = letterbox_for(&image::RgbImage::new(480, 640));
+        assert_eq!(portrait.scale, 1.0);
+        assert_eq!(portrait.pad_x, 80.0);
+        assert_eq!(portrait.pad_y, 0.0);
+
+        let square = letterbox_for(&image::RgbImage::new(640, 640));
+        assert_eq!(square.scale, 1.0);
+        assert_eq!((square.pad_x, square.pad_y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn letterbox_preprocessing_pads_with_the_ultralytics_fill_colour() {
+        let image = image::RgbImage::from_pixel(640, 480, image::Rgb([255, 0, 0]));
+        let letterbox = letterbox_for(&image);
+        let values = preprocess_yolo(&image, &letterbox);
+        let size = YOLO_IMAGE_SIZE;
+        let expected_fill = f32::from(YOLO_LETTERBOX_FILL) / 255.0;
+        // Row 0 is padding for a 640x480 source; the image starts at pad_y.
+        assert!(
+            (values[0] - expected_fill).abs() < 1e-6,
+            "top row must be letterbox fill"
+        );
+        let first_image_pixel = letterbox.pad_y as usize * size;
+        assert!(
+            (values[first_image_pixel] - 1.0).abs() < 1e-6,
+            "first image row must be source red"
+        );
+        assert!(
+            (values[(size - 1) * size] - expected_fill).abs() < 1e-6,
+            "bottom row must be letterbox fill"
+        );
+    }
+
+    #[test]
+    fn yolo_output_is_decoded_into_source_pixels_and_nms_filtered() {
+        // Two anchors: one strong person, one duplicate of the same person.
+        let anchors = 2_usize;
+        let rows = 4 + COCO_LABEL_COUNT;
+        let mut data = vec![0.0_f32; rows * anchors];
+        // anchor 0: centre (320, 320), size 100x200 -> box 270..370 x 220..420
+        data[0] = 320.0;
+        data[anchors] = 320.0;
+        data[2 * anchors] = 100.0;
+        data[3 * anchors] = 200.0;
+        data[(4 + PERSON_CLASS) * anchors] = 0.93;
+        // anchor 1: nearly identical box, lower score
+        data[1] = 322.0;
+        data[anchors + 1] = 321.0;
+        data[2 * anchors + 1] = 100.0;
+        data[3 * anchors + 1] = 200.0;
+        data[(4 + PERSON_CLASS) * anchors + 1] = 0.81;
+
+        let letterbox = Letterbox {
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 80.0,
+            source_width: 640,
+            source_height: 480,
+        };
+        let detections = parse_yolo_output(&[1, rows as i64, anchors as i64], &data, &letterbox)
+            .expect("valid YOLO output");
+
+        assert_eq!(detections.len(), 1, "duplicate box must be suppressed");
+        assert_eq!(detections[0].class_id, PERSON_CLASS);
+        assert!((detections[0].score - 0.93).abs() < 1e-6);
+        // pad_y must be removed: 220 - 80 = 140.
+        assert!((detections[0].bbox[0] - 270.0).abs() < 1e-3);
+        assert!((detections[0].bbox[1] - 140.0).abs() < 1e-3);
+        assert!((detections[0].bbox[2] - 370.0).abs() < 1e-3);
+        assert!((detections[0].bbox[3] - 340.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn yolo_output_below_threshold_and_wrong_shape_are_rejected() {
+        let anchors = 1_usize;
+        let rows = 4 + COCO_LABEL_COUNT;
+        let mut data = vec![0.0_f32; rows * anchors];
+        data[0] = 100.0;
+        data[anchors] = 100.0;
+        data[2 * anchors] = 50.0;
+        data[3 * anchors] = 50.0;
+        data[(4 + CAR_CLASS) * anchors] = DETECTION_SCORE_THRESHOLD - 0.01;
+
+        let letterbox = Letterbox {
+            scale: 1.0,
+            pad_x: 0.0,
+            pad_y: 0.0,
+            source_width: 640,
+            source_height: 640,
+        };
+        let detections = parse_yolo_output(&[1, rows as i64, 1], &data, &letterbox)
+            .expect("valid shape with a weak score");
+        assert!(detections.is_empty());
+
+        let error = parse_yolo_output(&[1, 6, 1], &data, &letterbox)
+            .expect_err("wrong channel count must fail");
+        assert!(matches!(error, SemanticError::Inference(_)));
+    }
+
+    #[test]
+    fn per_class_nms_keeps_overlapping_boxes_of_different_classes() {
+        let kept = non_max_suppression(vec![
+            detection(PERSON_CLASS, 0.90, [0.0, 0.0, 100.0, 100.0]),
+            detection(PERSON_CLASS, 0.80, [5.0, 5.0, 105.0, 105.0]),
+            detection(DOG_CLASS, 0.85, [0.0, 0.0, 100.0, 100.0]),
+        ]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].class_id, PERSON_CLASS);
+        assert_eq!(kept[1].class_id, DOG_CLASS);
     }
 
     fn detection(class_id: usize, score: f32, bbox: [f32; 4]) -> Detection {
@@ -1501,6 +1895,94 @@ mod tests {
             ordered.push((vec![1, count as i64, 10], vec![0.0; count * 10]));
         }
 
-        assert_eq!(parse_yunet_outputs(&ordered).expect("decode YuNet"), 1.0);
+        let faces = parse_yunet_outputs(&ordered).expect("decode YuNet");
+        assert_eq!(faces.best_score, 1.0);
+    }
+
+    /// Places one YuNet anchor at `anchor` with the given score and pixel box.
+    fn put_face(
+        stride: usize,
+        anchor: usize,
+        score: f32,
+        bbox: [f32; 4],
+        cls: &mut [f32],
+        obj: &mut [f32],
+        boxes: &mut [f32],
+    ) {
+        cls[anchor] = score;
+        obj[anchor] = score;
+        let [x0, y0, width, height] = bbox;
+        let cells = (FACE_IMAGE_SIZE / stride) as f32;
+        let row = (anchor as f32 / cells).floor();
+        let col = anchor as f32 % cells;
+        let stride_f = stride as f32;
+        boxes[anchor * 4] = (x0 + width / 2.0) / stride_f - col;
+        boxes[anchor * 4 + 1] = (y0 + height / 2.0) / stride_f - row;
+        boxes[anchor * 4 + 2] = (width / stride_f).ln();
+        boxes[anchor * 4 + 3] = (height / stride_f).ln();
+    }
+
+    #[test]
+    fn yunet_decoder_counts_distinct_faces_and_merges_duplicates() {
+        let stride = YUNET_STRIDES[0];
+        let count = (FACE_IMAGE_SIZE / stride).pow(2);
+        let mut cls = vec![0.0; count];
+        let mut obj = vec![0.0; count];
+        let mut boxes = vec![0.0; count * 4];
+        // One clear face, a near-identical duplicate of it, and a second face
+        // far away with a lower score.
+        put_face(
+            stride,
+            0,
+            1.0,
+            [100.0, 100.0, 80.0, 80.0],
+            &mut cls,
+            &mut obj,
+            &mut boxes,
+        );
+        put_face(
+            stride,
+            2,
+            0.9,
+            [104.0, 104.0, 80.0, 80.0],
+            &mut cls,
+            &mut obj,
+            &mut boxes,
+        );
+        put_face(
+            stride,
+            1,
+            0.81,
+            [400.0, 100.0, 80.0, 80.0],
+            &mut cls,
+            &mut obj,
+            &mut boxes,
+        );
+
+        let mut ordered = Vec::with_capacity(YUNET_OUTPUT_NAMES.len());
+        ordered.push((vec![1, count as i64, 1], cls));
+        for other in YUNET_STRIDES.iter().skip(1) {
+            let other_count = (FACE_IMAGE_SIZE / other).pow(2);
+            ordered.push((vec![1, other_count as i64, 1], vec![0.0; other_count]));
+        }
+        ordered.push((vec![1, count as i64, 1], obj));
+        for other in YUNET_STRIDES.iter().skip(1) {
+            let other_count = (FACE_IMAGE_SIZE / other).pow(2);
+            ordered.push((vec![1, other_count as i64, 1], vec![0.0; other_count]));
+        }
+        ordered.push((vec![1, count as i64, 4], boxes));
+        for other in YUNET_STRIDES.iter().skip(1) {
+            let other_count = (FACE_IMAGE_SIZE / other).pow(2);
+            ordered.push((vec![1, other_count as i64, 4], vec![0.0; other_count * 4]));
+        }
+        for other in YUNET_STRIDES {
+            let other_count = (FACE_IMAGE_SIZE / other).pow(2);
+            ordered.push((vec![1, other_count as i64, 10], vec![0.0; other_count * 10]));
+        }
+
+        let faces = parse_yunet_outputs(&ordered).expect("decode YuNet");
+        assert_eq!(faces.count, 2, "{faces:?}");
+        assert!((faces.best_score - 1.0).abs() < 1e-6, "{faces:?}");
+        assert!((faces.second_score - 0.81).abs() < 1e-6, "{faces:?}");
     }
 }

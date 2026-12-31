@@ -1,7 +1,9 @@
 pub mod classification;
+pub mod copy_export_naming;
 pub mod copy_export_plan;
 pub mod copy_export_runner;
 pub mod copy_export_service;
+pub mod copy_export_time;
 pub mod db;
 pub mod error;
 pub mod export_file_safety;
@@ -9,9 +11,12 @@ pub mod gpu;
 pub mod imaging;
 #[cfg(feature = "desktop")]
 pub mod ipc;
+pub mod local_maintenance;
 pub mod models;
 pub mod organization;
 pub mod paths;
+pub mod person_verify;
+pub mod photo_session;
 pub mod places365;
 pub mod scanner;
 pub mod semantic;
@@ -49,11 +54,14 @@ pub fn run() {
                 .unwrap_or(app.path().app_data_dir()?);
             let resource_dir = app.path().resource_dir()?;
             let paths = paths::AppPaths::initialize_with_resources(data_dir, resource_dir)?;
-            let repository = db::Repository::new(&paths.database_path);
-            repository.initialize()?;
-            // Model sessions are prepared after the state is installed and
-            // the WebView can be created, so missing bundled resources never
-            // prevent the gallery from opening.
+            let catalog_readiness = db::CatalogReadiness::initializing();
+            let repository = db::Repository::new_with_startup_readiness(
+                &paths.database_path,
+                catalog_readiness.clone(),
+            );
+            // Model sessions and catalog recovery run only after the state is
+            // installed and the WebView can be created, so they cannot hold
+            // up the first workspace frame.
             let semantic: std::sync::Arc<dyn semantic::SemanticClassifier> =
                 std::sync::Arc::new(semantic::UnavailableClassifier::default());
             let subject: std::sync::Arc<dyn subject::SubjectClassifier> =
@@ -83,14 +91,46 @@ pub fn run() {
                 }
                 window_builder.build()?;
             }
-            ipc::prepare_bundled_models(app.handle().clone(), app.state::<ipc::AppState>().inner());
+            let startup_repository = app.state::<ipc::AppState>().repository.clone();
+            let startup_readiness = catalog_readiness.clone();
+            let startup_app = app.handle().clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("photo-organizer-catalog-startup".into())
+                .spawn(move || match startup_repository.initialize() {
+                    Ok(()) => {
+                        startup_readiness.mark_ready();
+                        let state = startup_app.state::<ipc::AppState>();
+                        ipc::prepare_bundled_models(startup_app.clone(), state.inner());
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        log::error!("could not initialize the photo catalog: {message}");
+                        startup_readiness.mark_failed(message);
+                    }
+                })
+            {
+                let message = format!("could not start catalog initialization thread: {error}");
+                log::error!("{message}");
+                catalog_readiness.mark_failed(message);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ipc::wait_for_catalog_ready,
+            ipc::get_catalog_id,
+            ipc::open_photo_session,
+            ipc::save_photo_session,
+            ipc::preview_local_backup,
+            ipc::preview_local_restore,
+            ipc::execute_local_maintenance,
             ipc::list_libraries,
             ipc::list_assets,
             ipc::query_assets,
+            ipc::query_capture_metadata_options,
+            ipc::query_matching_asset_ids,
+            ipc::query_subject_counts,
             ipc::query_asset_membership,
+            ipc::query_asset_position,
             ipc::query_asset_neighbor,
             ipc::query_asset_groups,
             ipc::query_assets_in_group,
@@ -98,12 +138,14 @@ pub fn run() {
             ipc::get_asset_detail,
             ipc::update_classification_override,
             ipc::update_asset_rating,
+            ipc::apply_batch_rating,
             ipc::update_asset_color_label,
             ipc::update_tag_override,
             ipc::restore_auto_classification,
             ipc::batch_update_classification,
             ipc::set_library_parent,
             ipc::assign_asset_to_library,
+            ipc::relink_library,
             ipc::start_scan,
             ipc::rescan_library,
             ipc::cancel_scan,
@@ -134,6 +176,9 @@ pub fn run() {
             ipc::export_organization_manifest,
             ipc::discard_organization_plan,
             ipc::grant_organization_target_parent,
+            ipc::preview_copy_export_names,
+            ipc::list_copy_export_name_presets,
+            ipc::save_copy_export_name_presets,
             ipc::create_organization_plan_v2,
             ipc::read_organization_plan_v2,
             ipc::list_recent_organization_plans,

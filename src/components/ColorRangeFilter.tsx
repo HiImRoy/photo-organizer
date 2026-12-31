@@ -3,7 +3,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from "react";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import {
   DEFAULT_COLOR_HUE_STRICTNESS,
@@ -11,6 +11,7 @@ import {
   colorHueStrictnessLabel,
   normalizeColorHueStrictness,
 } from "../colorFilter";
+import { CloseIcon } from "./Icons";
 
 const CENTER = 90;
 const RING_RADIUS = 57;
@@ -52,6 +53,8 @@ export function ColorRangeFilter({
   onStrictnessChange,
 }: ColorRangeFilterProps) {
   const dragRef = useRef<DragState | null>(null);
+  const strictnessDescriptionId = useId();
+  const strictnessSliderRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const hasSelection = center !== null && width !== null;
   const normalizedStrictness = normalizeColorHueStrictness(strictness);
@@ -65,6 +68,7 @@ export function ColorRangeFilter({
   );
   const start = normalizeHue(normalizedCenter - normalizedWidth / 2);
   const end = normalizeHue(normalizedCenter + normalizedWidth / 2);
+  const matchColor = hasSelection ? colorNameForHue(normalizedCenter) : "未设置";
   const interactionWidth = normalizedWidth - HANDLE_TRIM_ANGLE * 2;
 
   function angleFromEvent(event: ReactPointerEvent<SVGSVGElement>) {
@@ -283,155 +287,190 @@ export function ColorRangeFilter({
 
   return (
     <div className="color-range-filter" data-testid="color-range-filter">
-      <div className="color-range-wheel-wrap">
-        <div className="color-range-hue-gradient" aria-hidden="true" />
-        <svg
-          className={`color-range-wheel${isDragging ? " is-dragging" : ""}`}
-          viewBox="0 0 180 180"
-          role="group"
-          aria-label="颜色范围色轮"
-          onPointerDown={beginDrag}
-          onPointerMove={updateDrag}
-          onPointerUp={(event) => finishDrag(event)}
-          onPointerCancel={(event) => finishDrag(event, true)}
-          onLostPointerCapture={handleLostPointerCapture}
-          onBlurCapture={cancelOnBlur}
-          onKeyDown={handleKeyDown}
-        >
-          {tickMarks}
-          <circle
-            className="color-range-track-hit"
-            data-wheel-action="place"
-            data-testid="color-range-track"
-            cx={CENTER}
-            cy={CENTER}
-            r={RING_RADIUS}
-          />
-          {hasSelection ? (
-            <>
-              <path
-                className="color-range-selection"
-                d={arcPath(start, normalizedWidth, RING_RADIUS)}
-                fill="none"
-                strokeWidth={RING_WIDTH}
-                strokeLinecap="round"
-              />
-              <path
-                className="color-range-selection-edge"
-                d={arcPath(start, normalizedWidth, RING_RADIUS)}
-                fill="none"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-              {interactionWidth > 0 ? (
+      <div className="color-range-layout">
+        <div className="color-range-wheel-wrap">
+          <div className="color-range-hue-gradient" aria-hidden="true" />
+          <svg
+            className={`color-range-wheel${isDragging ? " is-dragging" : ""}`}
+            viewBox="0 0 180 180"
+            role="group"
+            aria-label="颜色范围色轮"
+            onPointerDown={beginDrag}
+            onPointerMove={updateDrag}
+            onPointerUp={(event) => finishDrag(event)}
+            onPointerCancel={(event) => finishDrag(event, true)}
+            onLostPointerCapture={handleLostPointerCapture}
+            onBlurCapture={cancelOnBlur}
+            onKeyDown={handleKeyDown}
+          >
+            {tickMarks}
+            <circle
+              className="color-range-track-hit"
+              data-wheel-action="place"
+              data-testid="color-range-track"
+              cx={CENTER}
+              cy={CENTER}
+              r={RING_RADIUS}
+            />
+            {hasSelection ? (
+              <>
                 <path
-                  className="color-range-arc-hit"
-                  data-wheel-action="rotate"
-                  data-testid="color-range-arc-hit"
-                  d={arcPath(start + HANDLE_TRIM_ANGLE, interactionWidth, RING_RADIUS)}
+                  className="color-range-selection"
+                  d={arcPath(start, normalizedWidth, RING_RADIUS)}
                   fill="none"
-                  strokeWidth="20"
+                  strokeWidth={RING_WIDTH}
                   strokeLinecap="round"
                 />
-              ) : null}
-              <g
-                className="color-range-endpoint"
-                data-wheel-action="resize-start"
-                data-testid="color-range-handle-start"
-                role="slider"
-                aria-label="调整色相范围起点"
-                aria-valuemin={0}
-                aria-valuemax={359}
-                aria-valuenow={Math.round(start) % 360}
-                aria-valuetext={`起点 ${Math.round(start)} 度`}
-                tabIndex={0}
-              >
-                <circle
-                  className="color-range-handle-hit"
-                  cx={pointAt(start, RING_RADIUS).x}
-                  cy={pointAt(start, RING_RADIUS).y}
-                  r={handleRadius}
+                <path
+                  className="color-range-selection-edge"
+                  d={arcPath(start, normalizedWidth, RING_RADIUS)}
+                  fill="none"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
                 />
-                <circle
-                  className="color-range-handle"
-                  cx={pointAt(start, RING_RADIUS).x}
-                  cy={pointAt(start, RING_RADIUS).y}
-                  r="4.5"
-                />
-              </g>
-              <g
-                className="color-range-endpoint"
-                data-wheel-action="resize-end"
-                data-testid="color-range-handle-end"
-                role="slider"
-                aria-label="调整色相范围终点"
-                aria-valuemin={0}
-                aria-valuemax={359}
-                aria-valuenow={Math.round(end) % 360}
-                aria-valuetext={`终点 ${Math.round(end)} 度`}
-                tabIndex={0}
-              >
-                <circle
-                  className="color-range-handle-hit"
-                  cx={pointAt(end, RING_RADIUS).x}
-                  cy={pointAt(end, RING_RADIUS).y}
-                  r={handleRadius}
-                />
-                <circle
-                  className="color-range-handle"
-                  cx={pointAt(end, RING_RADIUS).x}
-                  cy={pointAt(end, RING_RADIUS).y}
-                  r="4.5"
-                />
-              </g>
-            </>
-          ) : null}
-          <circle className="color-range-wheel-center" cx={CENTER} cy={CENTER} r={38} />
-          <text className="color-range-wheel-label" x={CENTER} y={CENTER - 2} textAnchor="middle">
-            色相范围
-          </text>
-          <text className="color-range-wheel-value" x={CENTER} y={CENTER + 14} textAnchor="middle">
-            {hasSelection ? `${Math.round(normalizedWidth)}°` : "点环设置"}
-          </text>
-        </svg>
-      </div>
-      <p className="color-range-filter-hint">点空白色环定位 · 拖弧旋转 · 拖端点调边界</p>
-      <div className="color-range-filter-meta">
-        <span>{hasSelection ? `中心 ${Math.round(normalizedCenter)}°` : "未选择"}</span>
-        <button
-          type="button"
-          className="color-range-reset"
-          disabled={!hasSelection}
-          onClick={() => onChange(null, null)}
-        >
-          清除
-        </button>
-      </div>
-      <div className="color-range-strictness">
-        <div className="color-range-strictness-heading">
-          <span>颜色匹配严格程度</span>
-          <output aria-live="polite">
-            {colorHueStrictnessLabel(normalizedStrictness)} · {strictnessPercent}%
-          </output>
+                {interactionWidth > 0 ? (
+                  <path
+                    className="color-range-arc-hit"
+                    data-wheel-action="rotate"
+                    data-testid="color-range-arc-hit"
+                    d={arcPath(start + HANDLE_TRIM_ANGLE, interactionWidth, RING_RADIUS)}
+                    fill="none"
+                    strokeWidth="20"
+                    strokeLinecap="round"
+                  />
+                ) : null}
+                <g
+                  className="color-range-endpoint"
+                  data-wheel-action="resize-start"
+                  data-testid="color-range-handle-start"
+                  role="slider"
+                  aria-label="调整色相范围起点"
+                  aria-valuemin={0}
+                  aria-valuemax={359}
+                  aria-valuenow={Math.round(start) % 360}
+                  aria-valuetext={`起点 ${Math.round(start)} 度`}
+                  tabIndex={0}
+                >
+                  <circle
+                    className="color-range-handle-hit"
+                    cx={pointAt(start, RING_RADIUS).x}
+                    cy={pointAt(start, RING_RADIUS).y}
+                    r={handleRadius}
+                  />
+                  <circle
+                    className="color-range-handle"
+                    cx={pointAt(start, RING_RADIUS).x}
+                    cy={pointAt(start, RING_RADIUS).y}
+                    r="4.5"
+                  />
+                </g>
+                <g
+                  className="color-range-endpoint"
+                  data-wheel-action="resize-end"
+                  data-testid="color-range-handle-end"
+                  role="slider"
+                  aria-label="调整色相范围终点"
+                  aria-valuemin={0}
+                  aria-valuemax={359}
+                  aria-valuenow={Math.round(end) % 360}
+                  aria-valuetext={`终点 ${Math.round(end)} 度`}
+                  tabIndex={0}
+                >
+                  <circle
+                    className="color-range-handle-hit"
+                    cx={pointAt(end, RING_RADIUS).x}
+                    cy={pointAt(end, RING_RADIUS).y}
+                    r={handleRadius}
+                  />
+                  <circle
+                    className="color-range-handle"
+                    cx={pointAt(end, RING_RADIUS).x}
+                    cy={pointAt(end, RING_RADIUS).y}
+                    r="4.5"
+                  />
+                </g>
+              </>
+            ) : null}
+            <circle className="color-range-wheel-center" cx={CENTER} cy={CENTER} r={38} />
+            <text className="color-range-wheel-label" x={CENTER} y={CENTER - 2} textAnchor="middle">
+              色相范围
+            </text>
+            <text
+              className="color-range-wheel-value"
+              x={CENTER}
+              y={CENTER + 14}
+              textAnchor="middle"
+            >
+              {hasSelection ? `${Math.round(normalizedWidth)}°` : "点环设置"}
+            </text>
+          </svg>
         </div>
-        <input
-          type="range"
-          min="0"
-          max="100"
-          step="5"
-          value={strictnessPercent}
-          aria-label="颜色匹配严格程度"
-          onChange={(event) => onStrictnessChange?.(Number(event.target.value) / 100)}
-        />
-        <div className="color-range-strictness-scale" aria-hidden="true">
-          <span>宽松</span>
-          <span>平衡</span>
-          <span>严格</span>
+        <div className="color-range-controls">
+          <div className="color-range-filter-meta">
+            <div className="color-range-match-copy">
+              <span>匹配颜色</span>
+              <strong>{matchColor}</strong>
+              <small>
+                {hasSelection ? `${Math.round(start)}°–${Math.round(end) % 360}°` : "点击色环设定"}
+              </small>
+            </div>
+            {hasSelection ? (
+              <button
+                type="button"
+                className="color-range-clear"
+                aria-label="清除颜色范围"
+                title="清除颜色范围"
+                onClick={(event) => {
+                  onChange(null, null);
+                  if (event.detail === 0) {
+                    strictnessSliderRef.current?.focus({ preventScroll: true });
+                  }
+                }}
+              >
+                <CloseIcon className="color-range-clear-icon" width="14" height="14" />
+              </button>
+            ) : null}
+          </div>
+          <div className="color-range-strictness">
+            <div className="color-range-strictness-heading">
+              <span>匹配严格度</span>
+              <output aria-live="polite">
+                {colorHueStrictnessLabel(normalizedStrictness)} · {strictnessPercent}%
+              </output>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="100"
+              step="5"
+              value={strictnessPercent}
+              ref={strictnessSliderRef}
+              aria-label="颜色匹配严格程度"
+              aria-valuetext={`${colorHueStrictnessLabel(normalizedStrictness)} ${strictnessPercent}%`}
+              aria-describedby={hasSelection ? strictnessDescriptionId : undefined}
+              onChange={(event) => onStrictnessChange?.(Number(event.target.value) / 100)}
+            />
+            {hasSelection ? (
+              <span className="sr-only" id={strictnessDescriptionId}>
+                {matchSummary}
+              </span>
+            ) : null}
+          </div>
         </div>
-        {hasSelection ? <small>{matchSummary}</small> : null}
       </div>
     </div>
   );
+}
+
+function colorNameForHue(hue: number) {
+  if (hue < 15 || hue >= 345) return "红色";
+  if (hue < 45) return "橙色";
+  if (hue < 75) return "黄色";
+  if (hue < 150) return "绿色";
+  if (hue < 195) return "青色";
+  if (hue < 255) return "蓝色";
+  if (hue < 285) return "紫色";
+  return "洋红色";
 }
 
 function normalizeHue(value: number) {

@@ -1,0 +1,109 @@
+.photo-app .advanced-photo-filters summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  color: var(--text-high);
+  font-weight: 650;
+  cursor: pointer;
+  list-style: none;
+}
+
+.photo-app .advanced-photo-filters summary::after {
+  content: "+";
+  margin-left: 6px;
+  color: var(--text-muted);
+}
+
+.photo-app .advanced-photo-filters details[open] summary::after {
+  content: "−";
+}
+
+.photo-app .advanced-photo-filters summary span {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.photo-app .advanced-photo-filter-fields,
+.photo-app .advanced-photo-field {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.photo-app .advanced-photo-filter-fields {
+  gap: 12px;
+  padding: 6px 0;
+}
+
+.photo-app .advanced-photo-field > span,
+.photo-app .advanced-photo-field small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.photo-app .advanced-photo-chips,
+.photo-app .advanced-photo-active,
+.photo-app .sidebar-subject-mode,
+.photo-app .sidebar-subject-exclusions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.photo-app
+  :is(
+    .advanced-photo-chips,
+    .advanced-photo-active,
+    .sidebar-subject-mode,
+    .sidebar-subject-exclusions
+  )
+  button {
+  min-height: var(--control-height-compact);
+  padding: 0 8px;
+  color: var(--text-secondary);
+  background: var(--panel-inset);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.photo-app :is(.advanced-photo-chips, .sidebar-subject-mode) button[aria-pressed="true"],
+.photo-app .sidebar-subject-exclusions button {
+  color: var(--text-high);
+  background: var(--control-state-selected);
+  border-color: var(--line-visible);
+}
+
+.photo-app .advanced-photo-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 5px;
+}
+
+.photo-app .advanced-photo-field :is(input, select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height-compact);
+  padding: 0 5px;
+  color: var(--text-high);
+  background: var(--panel-inset);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  font-size: 11px;
+}
+
+.photo-app .advanced-photo-active,
+.photo-app .sidebar-subject-exclusions {
+  margin-top: 6px;
+}
+
+.photo-app .sidebar-subject-mode {
+  margin-bottom: 6px;
+}

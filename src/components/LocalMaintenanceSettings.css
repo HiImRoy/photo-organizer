@@ -1,0 +1,73 @@
+.photo-app .local-maintenance-content {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.photo-app .local-maintenance-content :is(p, small, dl, dd) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.photo-app .local-maintenance-content :is(p, small, dt) {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.photo-app .local-maintenance-modes,
+.photo-app .local-maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.photo-app .local-maintenance button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  padding: 0 10px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  color: var(--text-high);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.photo-app .local-maintenance button[aria-pressed="true"] {
+  background: var(--control-state-selected);
+  border-color: var(--line-visible);
+}
+
+.photo-app .local-maintenance button.local-maintenance-confirm {
+  color: var(--text-on-accent, #182126);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.photo-app .local-maintenance-path {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.photo-app .local-maintenance-path > span,
+.photo-app .local-maintenance-preview dl {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.photo-app .local-maintenance-preview {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+}

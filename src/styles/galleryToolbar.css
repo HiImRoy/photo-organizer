@@ -1,0 +1,285 @@
+/* The gallery actions stay on the original single toolbar row. The library
+   status keeps its own column while the browse controls take the remaining
+   space and retain their semantic order. */
+.photo-app .topbar.topbar-with-gallery-toolbar {
+  grid-template-columns: minmax(132px, 170px) minmax(0, 0.36fr) minmax(0, 1.44fr);
+  gap: var(--control-group-gap, 8px);
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar > .app-identity {
+  grid-column: 1;
+  min-width: 0;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar > .library-stat {
+  grid-column: 2;
+  display: flex;
+  min-width: 0;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar > .topbar-actions {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  grid-column: 3;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--control-group-gap, 8px);
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-browse-controls {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-search-control {
+  box-sizing: border-box;
+  width: auto;
+  min-width: 128px;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  flex: 1 1 180px;
+  margin: 0;
+  align-items: center;
+  border-radius: var(--control-radius) !important;
+  line-height: 1;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-search-control > svg,
+.photo-app .topbar.topbar-with-gallery-toolbar .sort-select > svg,
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-view-controls svg,
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-filter-control > .tool-button svg,
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-analysis-action svg {
+  display: block;
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-sort-controls {
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.photo-app
+  .topbar.topbar-with-gallery-toolbar
+  .topbar-sort-controls
+  > :is(.sort-select, .sort-color-select, .direction-control) {
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  align-self: center;
+  border-radius: var(--control-radius) !important;
+  line-height: 1;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-view-controls {
+  box-sizing: border-box;
+  display: flex;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 2px;
+  border-radius: var(--control-radius) !important;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-view-controls > button {
+  box-sizing: border-box;
+  display: inline-flex;
+  width: 31px;
+  min-width: 31px;
+  height: 26px;
+  min-height: 26px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: var(--control-radius) !important;
+  line-height: 1;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-filter-control > .tool-button {
+  box-sizing: border-box;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  border-radius: var(--control-radius) !important;
+  line-height: 1;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-action-controls {
+  display: inline-flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-model-status {
+  min-width: 0;
+  flex: 0 1 110px;
+  max-width: min(14vw, 150px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-model-control {
+  box-sizing: border-box;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  align-items: center;
+  border-radius: var(--control-radius) !important;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.photo-app .topbar.topbar-with-gallery-toolbar .topbar-retry-label-compact {
+  display: none;
+}
+
+@media (max-width: 1120px) {
+  .photo-app .topbar.topbar-with-gallery-toolbar {
+    grid-template-columns: minmax(124px, 154px) minmax(160px, 0.34fr) minmax(0, 1.66fr);
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .library-stat {
+    display: flex;
+    min-width: 0;
+    gap: 4px;
+    font-size: 9px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .library-stat > span:last-of-type {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .library-stat:has(.task-status-anchor) > span,
+  .photo-app .topbar.topbar-with-gallery-toolbar .library-stat:has(.task-status-anchor) > i {
+    display: none;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .task-status-anchor {
+    min-width: 0;
+    flex: 0 1 136px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .task-status-trigger {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 104px;
+    grid-template-columns: minmax(0, 1fr) minmax(28px, 0.65fr) auto;
+    gap: 4px;
+    padding-inline: 5px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-search-control {
+    min-width: 108px;
+    flex-basis: 140px;
+    padding-inline: 8px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-browse-controls,
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-action-controls {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 960px) {
+  .photo-app .topbar.topbar-with-gallery-toolbar {
+    grid-template-columns: minmax(118px, 138px) minmax(150px, 0.24fr) minmax(0, 1.76fr);
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-search-control {
+    min-width: 80px;
+    flex-basis: 110px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-sort-controls > .sort-select select {
+    width: 68px;
+  }
+
+  .photo-app
+    .topbar.topbar-with-gallery-toolbar
+    .topbar-sort-controls
+    > .sort-select.is-color-sort
+    select {
+    width: 74px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-filter-label,
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-analysis-label {
+    display: none;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-filter-control > .tool-button,
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-analysis-action {
+    width: var(--control-height-compact);
+    min-width: var(--control-height-compact);
+    padding-inline: 0;
+  }
+}
+
+@media (max-width: 860px) {
+  .photo-app .topbar.topbar-with-gallery-toolbar {
+    grid-template-columns: minmax(112px, 132px) minmax(140px, 0.22fr) minmax(0, 1.78fr);
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-search-control {
+    min-width: 66px;
+    flex-basis: 88px;
+    padding-inline: 6px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-sort-controls > .sort-select > svg,
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-sort-controls > .sort-color-select > span {
+    display: none;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-sort-controls > .sort-select select {
+    width: 62px;
+  }
+
+  .photo-app
+    .topbar.topbar-with-gallery-toolbar
+    .topbar-sort-controls
+    > .sort-select.is-color-sort
+    select {
+    width: 68px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-sort-controls > .sort-color-select select {
+    width: 44px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-model-status {
+    flex-basis: 54px;
+    max-width: 54px;
+    font-size: 9px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-model-retry-action {
+    padding-inline: 8px;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-retry-label-full {
+    display: none;
+  }
+
+  .photo-app .topbar.topbar-with-gallery-toolbar .topbar-retry-label-compact {
+    display: inline;
+  }
+}

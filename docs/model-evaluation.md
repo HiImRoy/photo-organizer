@@ -22,12 +22,15 @@ SigLIP 2 使用每类多条版本化英文提示词的匹配 logits，经 sigmoi
 
 ## 资源完整性
 
-默认 SigLIP 2 资源：`model_int8.onnx` 约 360.5 MB，SHA-256
-`bfe28fe2ccdb685874586648035ea349593e487ce33bd0939b28813681a8f167`；
+默认 SigLIP 2 资源（SO400M/14-384，双塔 INT8）：`vision_model_int8.onnx` 约 414 MB，SHA-256
+`75aafa7f17d15cf3c7ab9335ac87832f7e01b7391fdfa33263d4b1e80eff51ce`；
+`text_model_int8.onnx` 约 678 MB，SHA-256
+`3423f71ad99e102bf3c389fb0ebafd181faec6dedef9e28ddf17ecc6852e0397`；
 `tokenizer.json` SHA-256
 `cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322`。
 完整来源、许可证和 tokenizer 资源见
-`src-tauri/resources/models/siglip2-base-patch16-224/MODEL-SOURCE.md`。
+`src-tauri/resources/models/siglip2-so400m-patch14-384/MODEL-SOURCE.md`。
+（历史 SigLIP 2 Base `siglip2-base-patch16-224` 与 PicoDet `subject-picodet` 已不再随包分发。）
 
 - `model-int8.onnx`：24,281,512 bytes；SHA-256 `10921310ddef06557ec1598d1260470a0a4db53f70ffe0deb60b946dcad6d27a`
 - `tokenizer.json`：SHA-256 `6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35`

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { ScanProgress, SemanticProgress } from "../types";
 import { PauseIcon, PlayIcon } from "./Icons";
 import { ProgressPanel } from "./ProgressPanel";
@@ -53,6 +53,171 @@ function semanticLabel(progress: SemanticProgress): string {
   return "分析中";
 }
 
+interface SemanticTimingSession {
+  jobId: string;
+  baselineProcessed: number;
+  lastProcessed: number;
+  elapsedMs: number;
+  sampledWork: number;
+  sampleElapsedMs: number;
+  activeSince: number | null;
+}
+
+interface SemanticTimingStore {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => SemanticTimingSession | null;
+  observe: (progress: SemanticProgress | null, now: number) => void;
+}
+
+function createSemanticTimingStore(): SemanticTimingStore {
+  let snapshot: SemanticTimingSession | null = null;
+  const listeners = new Set<() => void>();
+  const publish = (next: SemanticTimingSession) => {
+    snapshot = next;
+    listeners.forEach((listener) => listener());
+  };
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getSnapshot: () => snapshot,
+    observe(progress, now) {
+      const current = snapshot;
+      if (!progress) {
+        if (current?.activeSince !== null && current?.activeSince !== undefined) {
+          publish({
+            ...current,
+            elapsedMs: current.elapsedMs + Math.max(0, now - current.activeSince),
+            activeSince: null,
+          });
+        }
+        return;
+      }
+
+      const processed = Number.isFinite(progress.processed) ? Math.max(0, progress.processed) : 0;
+      const isActive = semanticTimingIsActive(progress.status);
+      if (!current || current.jobId !== progress.jobId || processed < current.lastProcessed) {
+        publish({
+          jobId: progress.jobId,
+          baselineProcessed: processed,
+          lastProcessed: processed,
+          elapsedMs: 0,
+          sampledWork: 0,
+          sampleElapsedMs: 0,
+          activeSince: isActive ? now : null,
+        });
+        return;
+      }
+
+      let elapsedMs = current.elapsedMs;
+      let activeSince = current.activeSince;
+      if (activeSince !== null) {
+        elapsedMs += Math.max(0, now - activeSince);
+        activeSince = isActive ? now : null;
+      } else if (isActive) {
+        activeSince = now;
+      }
+
+      let sampledWork = current.sampledWork;
+      let sampleElapsedMs = current.sampleElapsedMs;
+      if (processed > current.lastProcessed) {
+        const nextSampledWork = processed - current.baselineProcessed;
+        if (nextSampledWork > 0 && elapsedMs > 0) {
+          sampledWork = nextSampledWork;
+          sampleElapsedMs = elapsedMs;
+        }
+      }
+
+      publish({
+        ...current,
+        lastProcessed: processed,
+        elapsedMs,
+        sampledWork,
+        sampleElapsedMs,
+        activeSince,
+      });
+    },
+  };
+}
+
+function semanticTimingIsActive(status: string): boolean {
+  return status === "running" || status === "cancelling";
+}
+
+function formatClock(milliseconds: number, roundUp = false): string {
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "--:--:--";
+  const seconds = roundUp ? Math.ceil(milliseconds / 1000) : Math.floor(milliseconds / 1000);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remainder = seconds % 60;
+  return [hours, minutes, remainder].map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+function semanticTimingText(
+  progress: SemanticProgress,
+  session: SemanticTimingSession | null,
+  now: number,
+): string {
+  if (!session || session.jobId !== progress.jobId) return "（00:00:00/--:--:--）";
+
+  const elapsedMs =
+    session.elapsedMs + (session.activeSince === null ? 0 : Math.max(0, now - session.activeSince));
+  const total = progress.total;
+  const processed = progress.processed;
+  let remaining = "--:--:--";
+
+  if (Number.isFinite(total) && total > 0 && Number.isFinite(processed) && processed >= total) {
+    remaining = "00:00:00";
+  } else if (
+    Number.isFinite(total) &&
+    total > 0 &&
+    Number.isFinite(processed) &&
+    Number.isFinite(session.sampledWork) &&
+    Number.isFinite(session.sampleElapsedMs)
+  ) {
+    const remainingItems = total - processed;
+    if (session.sampledWork > 0 && session.sampleElapsedMs > 0 && remainingItems > 0) {
+      const estimateMs = (remainingItems / session.sampledWork) * session.sampleElapsedMs;
+      if (Number.isFinite(estimateMs) && estimateMs >= 0) {
+        remaining = formatClock(estimateMs, true);
+      }
+    }
+  }
+
+  return `（${formatClock(elapsedMs)}/${remaining}）`;
+}
+
+function SemanticTaskTiming({
+  progress,
+  store,
+}: {
+  progress: SemanticProgress;
+  store: SemanticTimingStore;
+}) {
+  const [now, setNow] = useState(() => performance.now());
+  const active = semanticTimingIsActive(progress.status);
+  const session = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = window.setInterval(() => setNow(performance.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [active, progress.jobId]);
+
+  const text = semanticTimingText(progress, session, now);
+  return (
+    <span
+      className="task-detail-timing"
+      title="已用时间 / 预计剩余时间（按本次运行期间的处理速度估算）"
+      aria-label={`已用时间和预计剩余时间 ${text}`}
+    >
+      {text}
+    </span>
+  );
+}
+
 function overallTaskProgressRatio(
   scanProgress: ScanProgress | null,
   semanticProgress: SemanticProgress | null,
@@ -82,12 +247,14 @@ function SemanticTaskDetails({
   onPauseResume,
   onCancel,
   controlBusy,
+  timingStore,
 }: {
   progress: SemanticProgress;
   taskName: string;
   onPauseResume: () => void;
   onCancel: () => void;
   controlBusy: boolean;
+  timingStore: SemanticTimingStore;
 }) {
   const percent = semanticProgressRatio(progress);
   const resumable = progress.status === "paused" || progress.status === "interrupted";
@@ -102,10 +269,24 @@ function SemanticTaskDetails({
             {taskName}
           </small>
           <strong>{semanticLabel(progress)}</strong>
-          <small>
-            {percent}% · {progress.processed} / {progress.total} · {backendLabel} · 失败{" "}
-            {progress.failed}
+          <small className="task-detail-info">
+            <span>
+              {percent}% · {progress.processed} / {progress.total} · {backendLabel} · 失败{" "}
+              {progress.failed}
+            </span>
+            <SemanticTaskTiming progress={progress} store={timingStore} />
           </small>
+          {progress.actualBatchSize != null ? (
+            <small className="task-batch-info">
+              当前批量上限 {progress.actualBatchSize} 张
+              {progress.requestedBatchSize != null
+                ? ` · 请求 ${progress.requestedBatchSize} 张`
+                : ""}
+            </small>
+          ) : null}
+          {progress.batchReductionReason ? (
+            <small className="task-batch-reason">降批原因：{progress.batchReductionReason}</small>
+          ) : null}
         </span>
       </div>
       <div className="task-progress">
@@ -151,6 +332,11 @@ export function BackgroundTaskStatus({
   const [detailsOpen, setDetailsOpen] = useState(false);
 
   const taskStatusRef = useRef<HTMLSpanElement | null>(null);
+  const [semanticTimingStore] = useState(createSemanticTimingStore);
+
+  useEffect(() => {
+    semanticTimingStore.observe(visibleSemanticProgress, performance.now());
+  }, [semanticTimingStore, visibleSemanticProgress]);
 
   useEffect(() => {
     if (!detailsOpen) return undefined;
@@ -251,6 +437,7 @@ export function BackgroundTaskStatus({
                 onPauseResume={onPauseResumeSemantic}
                 onCancel={onCancelSemantic}
                 controlBusy={semanticControlBusy}
+                timingStore={semanticTimingStore}
               />
             ) : null}
           </div>

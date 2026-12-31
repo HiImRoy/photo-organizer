@@ -1,0 +1,671 @@
+/*
+ * Organization / safe-copy workspace: visual and layout realignment.
+ *
+ * The screen kept its own type scale (9px-11px almost everywhere), its own
+ * panel treatment and its own note styling, so next to the main workspace it
+ * read as a different product. This layer gives it the main workspace's card
+ * language, control geometry and surface tokens, and raises the type scale to
+ * a readable rhythm:
+ *
+ *   screen title   17px / 600
+ *   panel heading  13px / 600
+ *   body           13px / 400
+ *   field label    12px / 500
+ *   meta           11px / 400   (floor: nothing below 11px)
+ *
+ * Interaction, state, information architecture and the DOM are untouched.
+ * Scoped to .copy-export-workspace so the legacy OrganizationWorkspace, which
+ * only its own test renders, keeps its existing rules.
+ */
+
+.photo-app .organization-workspace.copy-export-workspace {
+  --organization-control-height: var(--control-height-compact);
+  color: var(--text-normal);
+  background: var(--app) !important;
+}
+
+/* ------------------------------------------------------------ screen title */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-safety-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 0 clamp(16px, 2vw, 24px);
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--panel) !important;
+  font-size: 12px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-title-group h1 {
+  margin: 0;
+  color: var(--text-high);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+/* The scope used to be a filled pill competing with the title. It is a quiet
+   inline count now. */
+.photo-app .organization-workspace.copy-export-workspace .organization-scope-chip {
+  min-width: 0;
+  max-width: none;
+  padding: 0;
+  overflow: visible;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-safety-banner > button {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-message {
+  min-height: 0;
+  padding: 10px clamp(16px, 2vw, 24px);
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--panel);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-message.is-error {
+  color: var(--error);
+}
+
+/* ----------------------------------------------------------------- columns */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-columns {
+  min-width: 0;
+  grid-template-columns: minmax(296px, 336px) minmax(0, 1fr);
+  gap: var(--workspace-panel-gap, 10px);
+  padding: 10px clamp(16px, 2vw, 24px) 18px;
+  background: var(--app);
+}
+
+/* Same card treatment as the main workspace panels: one outline, 14px radius,
+   soft shadow, no nested card chrome. */
+.photo-app .organization-workspace.copy-export-workspace .organization-controls,
+.photo-app .organization-workspace.copy-export-workspace .organization-preview {
+  min-width: 0;
+  min-height: 0;
+  padding: 16px 18px;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: var(--panel) !important;
+  box-shadow: var(--neu-workspace-card-shadow);
+}
+
+/* ----------------------------------------------------------- panel heading */
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-controls
+  .organization-panel-heading {
+  display: flex;
+  align-items: center;
+  min-height: 0;
+  margin-bottom: 16px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-panel-heading h2,
+.photo-app .organization-workspace.copy-export-workspace .organization-preview-heading h2 {
+  margin: 0;
+  color: var(--text-high);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.35;
+}
+
+/* The preview heading spans the panel edge to edge and stays pinned while the
+   file list scrolls, so it needs the panel surface behind it. */
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview
+  > .organization-preview-heading {
+  position: sticky;
+  top: -16px;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 0;
+  margin: -16px -18px 16px;
+  padding: 16px 18px 12px;
+  border-bottom: 1px solid var(--line-subtle);
+  background: var(--panel) !important;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview-heading
+  > div:first-child {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-path {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------- form: scope set */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 16px;
+  padding: 0 0 16px;
+  border: 0 !important;
+  border-bottom: 1px solid var(--line-subtle) !important;
+  background: transparent !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset legend {
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset label {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  gap: 10px;
+  padding: 0 10px;
+  color: var(--text-normal);
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-fieldset
+  label:hover:not(:has(input:disabled)) {
+  background: var(--panel-inset);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-fieldset
+  label:has(input:checked) {
+  color: var(--text-high);
+  border-color: var(--line-visible);
+  background: var(--panel-inset);
+  box-shadow: none;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-fieldset
+  label:has(input:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-fieldset label span {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------- form: field groups */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-control-group {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin-bottom: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-control-group > label,
+.photo-app .organization-workspace.copy-export-workspace .organization-rule-row label {
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-target-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(
+    .organization-control-group input,
+    .organization-control-group select,
+    .organization-rule-row select,
+    .organization-rule-row input,
+    .template-input
+  ) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--control-height-compact);
+  height: var(--control-height-compact);
+  padding: 0 10px;
+  color: var(--text-high);
+  border: 1px solid var(--line-visible) !important;
+  border-radius: var(--control-radius) !important;
+  background: var(--panel-inset);
+  font-size: 13px;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-control-group input, .organization-control-group select):focus-visible,
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-rule-row select, .organization-rule-row input):focus-visible {
+  border-color: var(--accent) !important;
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
+}
+
+/* ------------------------------------------------------- form: advanced set */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-advanced-options {
+  margin-bottom: 16px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-advanced-options > summary {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-rule-row {
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-rule-row label {
+  display: grid;
+  gap: 6px;
+}
+
+/* ------------------------------------------------------- form: primary act */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-generate {
+  position: static;
+  display: inline-flex;
+  width: 100%;
+  min-height: var(--control-height-compact);
+  height: var(--control-height-compact);
+  margin-top: 4px;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-accent) !important;
+  border: 1px solid transparent !important;
+  border-radius: var(--control-radius) !important;
+  background: var(--accent) !important;
+  box-shadow: none !important;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-generate:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* The "desktop only" note was a bordered amber box repeated on both columns.
+   It is a quiet caption now. */
+.photo-app .organization-workspace.copy-export-workspace .organization-space-note {
+  margin: 10px 0 0;
+  padding: 0;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+/* --------------------------------------------------------------- job panel */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-job-panel {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-job-panel
+  .organization-preview-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  min-height: 0;
+  padding: 0;
+  border-bottom: 0;
+  background: transparent !important;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-task-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-task-title span {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-operation-actions {
+  margin-left: auto;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-job-panel
+  .organization-message {
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+}
+
+/* ---------------------------------------------------------- disclosures */
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-history-disclosure > summary,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-secondary-actions > summary,
+.photo-app .organization-workspace.copy-export-workspace .copy-export-job-details > summary {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-history-disclosure select {
+  box-sizing: border-box;
+  min-height: var(--control-height-compact);
+  height: var(--control-height-compact);
+  margin-top: 6px;
+  padding: 0 10px;
+  color: var(--text-high);
+  border: 1px solid var(--line-visible);
+  border-radius: var(--control-radius);
+  background: var(--panel);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------- file listing */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-heading {
+  display: flex;
+  align-items: center;
+  min-height: 0;
+  margin-bottom: 6px;
+  padding: 0 10px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-table {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* Two real columns: the file name and the destination. The legacy rule kept a
+   third auto track for the mapping-detail screen, which left a dead gap here. */
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-row {
+  display: grid;
+  min-width: 0;
+  min-height: 40px;
+  grid-template-columns: minmax(140px, 0.85fr) minmax(0, 1.6fr);
+  align-items: center;
+  gap: 16px;
+  padding: 6px 10px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--line-subtle);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-row.is-header {
+  min-height: 32px;
+  color: var(--text-muted);
+  border-bottom-color: var(--line-visible);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-row:not(.is-header) {
+  border: 0;
+  border-bottom: 1px solid var(--line-subtle);
+  border-radius: 0 !important;
+  background: transparent;
+  cursor: default;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-mapping-row:not(.is-header):hover {
+  color: var(--text-high);
+  background: var(--panel-inset);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-mapping-row > span {
+  min-width: 0;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-file-name {
+  overflow: hidden;
+  color: var(--text-high);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Long destination paths wrap inside the row; the full path stays on the title
+   attribute. */
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-target-relative-path {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-item-reason {
+  color: var(--warning);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-plan-issues {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* --------------------------------------------------------------- empty state */
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-empty-state {
+  display: grid;
+  place-items: center;
+  min-height: 180px;
+  padding: 24px;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: center;
+}
+
+.photo-app .organization-workspace.copy-export-workspace .copy-export-empty-state strong {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* -------------------------------------------------------------- action rows */
+
+.photo-app .organization-workspace.copy-export-workspace .organization-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--control-group-gap);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-preview
+  > .organization-actions {
+  margin-top: 14px;
+  justify-content: flex-end;
+}
+
+/* One button geometry across the screen: 32px, 8px radius, 12px label. */
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-actions, .organization-target-input, .organization-safety-banner)
+  > button {
+  box-sizing: border-box;
+  min-height: var(--control-height-compact);
+  height: var(--control-height-compact);
+  padding: 0 14px;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: var(--control-radius);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-actions, .organization-target-input, .organization-safety-banner)
+  > .tool-button {
+  color: var(--text-normal);
+  border-color: var(--line-visible);
+  background: transparent;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-actions, .organization-target-input, .organization-safety-banner)
+  > .tool-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--panel-inset);
+}
+
+.photo-app .organization-workspace.copy-export-workspace .organization-actions > .primary-action {
+  color: var(--on-accent);
+  border-color: transparent;
+  background: var(--accent);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  .organization-actions
+  > .primary-action:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent-strong);
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-actions, .organization-target-input, .organization-safety-banner)
+  > button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.photo-app
+  .organization-workspace.copy-export-workspace
+  :is(.organization-actions, .organization-target-input, .organization-safety-banner)
+  > button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ------------------------------------------------------------- narrow shell */
+
+@media (max-width: 900px) {
+  .photo-app .organization-workspace.copy-export-workspace .organization-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .photo-app .organization-workspace.copy-export-workspace .organization-mapping-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}

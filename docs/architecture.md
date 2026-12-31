@@ -62,7 +62,7 @@ User-selected source directory: read-only during scan and analysis
 2. 扫描任务只读遍历 JPEG/PNG/WebP，生成 fingerprint、应用私有缩略图、EXIF 和传统特征；首次导入使用内嵌预览或 Windows WIC/有界格式后端直接得到不超过 `640×640` 的缩略图像素，有当前缓存时基础特征重算只解码缩略图，单文件失败不终止任务。
 3. UI 可在扫描时继续读取已提交资产。自然完成后才把本轮未见资产标为 missing；取消不会误标未遍历资产。
 4. 语义任务只选取基础分析已完成且当前 fingerprint/模型/分析版本没有有效结果的图片；题材候选、环境证据或主体结果缺失时，即使其它层已存在，也会重新进入同一任务。
-5. 单 worker 在 CPU 上以不超过 8 张、DirectML 按显存分级且最高 32 张的批次执行题材、环境与主体模型；运行时失败会在同一后端递归减半重试。所有模型都只能读取当前 `grid-640-v1` 缩略图。PicoDet 使用 320 输入并补传 `scale_factor`，YuNet 使用 640 输入并在 Rust 中解码 12 个多尺度输出。
+5. 单 worker 在 CPU 上以不超过 8 张、DirectML 按显存分级且普通目标最高 32 张的批次执行题材、环境与主体模型。用户可在 DirectML ready 且适配器档位至少为 24 张时显式选择 48、64、96 或 128 张高容量目标；它会覆盖普通显存档位上限，容量不足时仍递归拆批并降低当前任务后续上限。暂停和取消在当前模型批次返回后处理。所有模型都只能读取当前 `grid-640-v1` 缩略图。PicoDet 使用 320 输入并补传 `scale_factor`，YuNet 使用 640 输入并在 Rust 中解码 12 个多尺度输出。
 6. 摄影题材主标签和环境证据写入 `semantic_labels`/`semantic_evidence`，主体检测标签写入独立的 `subject_labels`；高置信风光题材派生的“风景”写入 `semantic_labels` 的非主类主体组，以保留正确的题材模型来源；查询层将二者合并为显示和辅助标签，任务层只把通过明确映射的主体证据用于题材决策，不把主体标签本身写入主类别组。
 7. 应用退出时已完成结果保持；重启把运行中的任务项恢复为 queued 并自动继续。用户暂停的任务保留 paused，可手动继续；取消将剩余资产还原为未分析。
 8. 图片 fingerprint 变化后旧标签、主体运行记录和 embedding 仍可审计，但查询通过 fingerprint 与版本约束排除；重新分析写入当前结果。
@@ -82,7 +82,7 @@ User-selected source directory: read-only during scan and analysis
 - “从图库移除”只删除应用索引和 cache，源目录、原始图片和 EXIF/XMP 保持不变。
 - 环境/题材候选模型和主体模型分别报告状态；任一模型缺失、哈希失败或 session 初始化失败只禁用对应标签层，不产生占位标签，也不回退到原图、云端或身份识别。SigLIP 2 是唯一的题材模型，加载失败时明确显示不可用。
 - 扫描和语义任务使用独立注册器；语义保持单 worker 和有界批次，避免阻塞浏览和占满 CPU。
-- GPU S0 通过 Windows DXGI 枚举适配器；S1 使用 DirectML 运行库和 Provider 自检，只有 ready 状态才启用 GPU 开关。CPU 上限为 8；DirectML 按选定适配器专用显存分级，最高 32，运行时批次失败会在同一后端递归降批；模型会话失败自动回退 CPU。检测到独立 GPU 不等于 Provider 已初始化。
+- GPU S0 通过 Windows DXGI 枚举适配器；S1 使用 DirectML 运行库和 Provider 自检，只有 ready 状态才启用 GPU 开关。CPU 上限为 8；DirectML 普通目标按选定适配器专用显存分级，最高 32。DirectML ready 且普通档位至少为 24 时，用户可显式选用 48/64/96/128 高容量目标；这是选择的目标上限，不是实时剩余显存保证。可识别的批次容量错误会在同一后端递归降批；模型会话失败自动回退 CPU。检测到独立 GPU 不等于 Provider 已初始化。
 - 测试只使用仓库夹具或临时目录，并对源文件做前后哈希验证。
 
 ## 架构变更规则

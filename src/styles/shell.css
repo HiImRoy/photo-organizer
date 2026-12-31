@@ -1,0 +1,34 @@
+/*
+ * One gray ramp for the main workspace shell.
+ *
+ * The shell used four unrelated grays at once: the navigation rail and the gaps
+ * between panels used --app, the top bar used --topbar, the panel cards used
+ * --panel, and the right inspector added two more hardcoded values on top. The
+ * rail in particular read as a darker strip bolted onto the side of a lighter
+ * panel stack.
+ *
+ * The ramp now has a single step for every chrome surface. Panels keep their
+ * 1px outline, 14px radius and soft card shadow, and the rail keeps the
+ * low-contrast vertical line on its inner right edge, so structure comes from
+ * hairlines and whitespace instead of four competing backgrounds. Inset wells
+ * (--panel-inset) and the photo canvas (--canvas) stay a step apart on purpose.
+ */
+
+.photo-app,
+.photo-app.theme-light {
+  --app: var(--panel);
+  --topbar: var(--panel);
+}
+
+/* The top bar keeps its hairline; it no longer needs a background step. */
+.photo-app .topbar {
+  border-bottom-color: var(--line-subtle);
+}
+
+/* The right inspector mixed two more grays into an otherwise single-surface
+   panel. The histogram base becomes the shared inset well. */
+.photo-app.theme-light .right-panel .histogram-chart {
+  border-color: var(--line-subtle);
+  background: var(--panel-inset);
+  box-shadow: none;
+}

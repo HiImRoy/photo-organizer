@@ -1,0 +1,55 @@
+{
+  "scope": "synthetic RGB8 only; no user images or source directories",
+  "pillow_version": "10.3.0",
+  "configured_resample_enum": 2,
+  "resampler": "PIL.Image.Resampling.BILINEAR",
+  "target_size": 224,
+  "normalization": "RGB CHW; ((u8 / 255) - 0.5) / 0.5",
+  "fixtures": [
+    {
+      "id": "landscape-downsample",
+      "width_px": 640,
+      "height_px": 360,
+      "source_file": "landscape-downsample-source-rgb8.bin",
+      "pillow_file": "landscape-downsample-pillow-bilinear-rgb8.bin",
+      "source_sha256": "92b99b70eed8be4bca2cdbd03c90c63279af5e68fdb44067c4310b59de4a8c7c",
+      "pillow_sha256": "603658cc7ce484da7936c1706faa3ee44099ef9e4f0c2fe1bb3354ffbc04645c"
+    },
+    {
+      "id": "portrait-downsample",
+      "width_px": 360,
+      "height_px": 640,
+      "source_file": "portrait-downsample-source-rgb8.bin",
+      "pillow_file": "portrait-downsample-pillow-bilinear-rgb8.bin",
+      "source_sha256": "6cc24575d6c508155163d8dfdbaabbd6650fad124adffe4bf3c75b103d2b0b5b",
+      "pillow_sha256": "9d944f4f1f60a6eb4e3f84f1f790ea0113eeb3aa4a9b11d3a756cab45dc7e14e"
+    },
+    {
+      "id": "identity",
+      "width_px": 224,
+      "height_px": 224,
+      "source_file": "identity-source-rgb8.bin",
+      "pillow_file": "identity-pillow-bilinear-rgb8.bin",
+      "source_sha256": "c97099edf1001babd17ddb1fd977293f19a9a8389ddf86f0e1c0900be4715ea9",
+      "pillow_sha256": "c97099edf1001babd17ddb1fd977293f19a9a8389ddf86f0e1c0900be4715ea9"
+    },
+    {
+      "id": "small-upsample",
+      "width_px": 160,
+      "height_px": 180,
+      "source_file": "small-upsample-source-rgb8.bin",
+      "pillow_file": "small-upsample-pillow-bilinear-rgb8.bin",
+      "source_sha256": "8bef0dcf293a4c14c7b3256da840d165c737e5e97c184b23255ef12b3d32c85b",
+      "pillow_sha256": "8db44e961c5ab63cbd9cadf3a2400741b4a676d98ef3453a810cdac6b7fd2a6c"
+    },
+    {
+      "id": "edge-pattern",
+      "width_px": 640,
+      "height_px": 480,
+      "source_file": "edge-pattern-source-rgb8.bin",
+      "pillow_file": "edge-pattern-pillow-bilinear-rgb8.bin",
+      "source_sha256": "6b33ab3aad5dc39d9607ffbae4adba79d78fa533791c1283bccc28f2dbcddf2f",
+      "pillow_sha256": "b9f1c93fdec064ea5b082359fdde4471680d41f7eb4fe5c135ccfc92eaa6c850"
+    }
+  ]
+}

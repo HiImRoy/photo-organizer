@@ -1,0 +1,63 @@
+.photo-app .capture-metadata-drawer {
+  position: fixed;
+  z-index: 70;
+  box-sizing: border-box;
+  border-radius: calc(var(--control-radius) + 2px);
+  background: var(--panel);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  animation: capture-metadata-drawer-enter-from-left 150ms cubic-bezier(0.25, 1, 0.5, 1) both;
+  scrollbar-gutter: stable;
+}
+
+.photo-app .capture-metadata-drawer[data-placement="left"] {
+  animation-name: capture-metadata-drawer-enter-from-right;
+}
+
+.photo-app .capture-metadata-drawer[data-placement="overlay"] {
+  animation-name: capture-metadata-drawer-enter-from-left;
+}
+
+.photo-app .capture-metadata-drawer-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--control-group-gap, 4px);
+}
+
+.photo-app .capture-metadata-drawer .capture-metadata-options {
+  max-height: min(180px, 32vh);
+}
+
+@keyframes capture-metadata-drawer-enter-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes capture-metadata-drawer-enter-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .photo-app .capture-metadata-drawer {
+    animation: none;
+  }
+}

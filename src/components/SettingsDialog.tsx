@@ -2,15 +2,22 @@ import { useEffect, useRef, useState } from "react";
 
 import {
   analysisBatchLimit,
+  ANALYSIS_BATCH_OPTIONS,
   AppSettings,
-  GPU_ANALYSIS_BATCH_MAX,
+  effectiveAnalysisBatchSize,
+  formatVideoMemory,
   AppThemeMode,
   ColorShortcut,
   RatingShortcut,
   ViewShortcut,
+  normalizeShortcutKey,
+  shortcutConflict,
+  type AppShortcuts,
 } from "../settings";
 import type { GpuCapabilities } from "../types";
 import { CloseIcon, PanelIcon, SettingsIcon, SortIcon } from "./Icons";
+import { LocalMaintenanceSettings } from "./LocalMaintenanceSettings";
+import "./SettingsDialog.css";
 
 const ratingRows: Array<{ id: RatingShortcut; label: string }> = [
   { id: "0", label: "清除星级" },
@@ -26,6 +33,7 @@ const colorRows: Array<{ id: ColorShortcut; label: string }> = [
   { id: "yellow", label: "黄色" },
   { id: "green", label: "绿色" },
   { id: "blue", label: "蓝色" },
+  { id: "purple", label: "紫色" },
 ];
 
 const viewRows: Array<{ id: ViewShortcut; label: string }> = [
@@ -33,7 +41,7 @@ const viewRows: Array<{ id: ViewShortcut; label: string }> = [
   { id: "single", label: "单图预览" },
 ];
 
-type SettingsSectionId = "display" | "processing" | "shortcuts";
+type SettingsSectionId = "display" | "processing" | "shortcuts" | "maintenance";
 
 const settingsSections: Array<{
   id: SettingsSectionId;
@@ -43,6 +51,7 @@ const settingsSections: Array<{
   { id: "display", label: "显示", hint: "主题与启动" },
   { id: "processing", label: "处理", hint: "导入与分析" },
   { id: "shortcuts", label: "快捷键", hint: "浏览与标记" },
+  { id: "maintenance", label: "维护", hint: "备份与恢复" },
 ];
 
 export function SettingsDialog({
@@ -52,6 +61,7 @@ export function SettingsDialog({
   onChange,
   onThemeChange,
   onReset,
+  onApplyGridColumns,
   onClose,
 }: {
   settings: AppSettings;
@@ -60,12 +70,19 @@ export function SettingsDialog({
   onChange: (settings: AppSettings) => void;
   onThemeChange: (theme: AppThemeMode) => void;
   onReset: () => void;
+  onApplyGridColumns?: () => void;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLElement | null>(null);
   const [activeSection, setActiveSection] = useState<SettingsSectionId>("display");
   const gpuProviderReady = gpuCapabilities?.directml.state === "ready";
   const batchLimit = analysisBatchLimit(gpuCapabilities, settings.gpuAccelerationEnabled);
+  const availableVideoMemory = formatVideoMemory(gpuCapabilities?.adapterMemory?.availableBytes);
+  const effectiveBatchSize = effectiveAnalysisBatchSize(
+    settings.analysisBatchSize,
+    gpuCapabilities,
+    settings.gpuAccelerationEnabled,
+  );
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -234,24 +251,56 @@ export function SettingsDialog({
                         </label>
                       </div>
                     </div>
-                    <label className="settings-field-row settings-select-field">
+                    <div className="settings-field-row settings-select-field">
                       <span>
                         <strong>默认每行图片数</strong>
-                        <small>多图预览的初始密度</small>
+                        <small>下次启动时生效，也可立即应用到当前图库</small>
                       </span>
-                      <select
-                        aria-label="默认每行图片数"
-                        value={settings.defaultGridColumns}
+                      <div className="settings-column-actions">
+                        <select
+                          aria-label="默认每行图片数"
+                          value={settings.defaultGridColumns}
+                          onChange={(event) =>
+                            onChange({
+                              ...settings,
+                              defaultGridColumns: Number(event.target.value),
+                            })
+                          }
+                        >
+                          {[2, 4, 6, 8, 10, 12].map((value) => (
+                            <option value={value} key={value}>
+                              {value} 张
+                            </option>
+                          ))}
+                        </select>
+                        {onApplyGridColumns ? (
+                          <button
+                            type="button"
+                            className="settings-column-apply"
+                            onClick={onApplyGridColumns}
+                          >
+                            立即应用
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  </SettingsGroup>
+                  <SettingsGroup title="选片">
+                    <label className="settings-field-row settings-toggle-field">
+                      <span>
+                        <strong>标记后自动前进</strong>
+                        <small>
+                          单图打星或设色标成功后打开下一张。取消标记和批量操作不会前进。
+                        </small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        aria-label="标记后自动前进"
+                        checked={settings.autoAdvanceAfterMark}
                         onChange={(event) =>
-                          onChange({ ...settings, defaultGridColumns: Number(event.target.value) })
+                          onChange({ ...settings, autoAdvanceAfterMark: event.target.checked })
                         }
-                      >
-                        {[2, 4, 6, 8, 10, 12].map((value) => (
-                          <option value={value} key={value}>
-                            {value} 张
-                          </option>
-                        ))}
-                      </select>
+                      />
                     </label>
                   </SettingsGroup>
                 </div>
@@ -316,24 +365,29 @@ export function SettingsDialog({
                     <label className="settings-field-row settings-select-field">
                       <span>
                         <strong>批大小</strong>
-                        <small>一次送入模型的缩略图数量；当前有效上限 {batchLimit}</small>
+                        <small>
+                          1–128 张按 2 的幂档位任选，新任务实际运行 {effectiveBatchSize} 张（设置值{" "}
+                          {settings.analysisBatchSize}）
+                          {effectiveBatchSize < settings.analysisBatchSize
+                            ? `，超出当前预算自动降为 ${effectiveBatchSize}`
+                            : ""}
+                          。{availableVideoMemory ? `可用显存 ${availableVideoMemory}，` : ""}
+                          超出显存预算只降批不失败；暂停/取消在当前推理批次结束后响应。
+                        </small>
                       </span>
                       <select
                         aria-label="分析批大小"
-                        value={Math.min(settings.analysisBatchSize, batchLimit)}
+                        value={settings.analysisBatchSize}
                         onChange={(event) =>
                           onChange({ ...settings, analysisBatchSize: Number(event.target.value) })
                         }
                       >
-                        {Array.from(
-                          { length: GPU_ANALYSIS_BATCH_MAX },
-                          (_, index) => index + 1,
-                        ).map((value) => (
-                          <option value={value} key={value} disabled={value > batchLimit}>
+                        {ANALYSIS_BATCH_OPTIONS.map((value) => (
+                          <option value={value} key={value}>
                             {value === 4
                               ? "4（推荐）"
                               : value > batchLimit
-                                ? value + "（当前上限）"
+                                ? value + "（自动降为 " + batchLimit + "）"
                                 : value}
                           </option>
                         ))}
@@ -351,13 +405,18 @@ export function SettingsDialog({
                 role="tabpanel"
                 aria-labelledby="settings-tab-shortcuts"
               >
-                <SettingsPageHeading title="快捷键" detail="输入单个字符后自动保存" />
+                <SettingsPageHeading
+                  title="快捷键"
+                  detail="输入单个字符后自动保存，清空输入框可停用。浏览切换视图，标记作用于当前照片或批量选择。"
+                />
                 <div className="settings-groups settings-shortcut-groups">
                   <SettingsGroup title="浏览">
                     <div className="settings-shortcut-list settings-shortcut-list-two">
                       {viewRows.map((row) => (
                         <ShortcutInput
                           key={row.id}
+                          bindingId={`view.${row.id}`}
+                          shortcuts={settings.shortcuts}
                           label={row.label}
                           value={settings.shortcuts.view[row.id]}
                           onChange={(value) =>
@@ -371,6 +430,10 @@ export function SettingsDialog({
                           }
                         />
                       ))}
+                      <div className="settings-shortcut-field settings-shortcut-static">
+                        <span>切换选择</span>
+                        <kbd>空格</kbd>
+                      </div>
                     </div>
                   </SettingsGroup>
 
@@ -379,6 +442,8 @@ export function SettingsDialog({
                       {ratingRows.map((row) => (
                         <ShortcutInput
                           key={row.id}
+                          bindingId={`ratings.${row.id}`}
+                          shortcuts={settings.shortcuts}
                           label={row.label}
                           value={settings.shortcuts.ratings[row.id]}
                           onChange={(value) =>
@@ -394,6 +459,8 @@ export function SettingsDialog({
                       ))}
                       <ShortcutInput
                         label="降低一级"
+                        bindingId="ratingDown"
+                        shortcuts={settings.shortcuts}
                         value={settings.shortcuts.ratingDown}
                         onChange={(value) =>
                           onChange({
@@ -404,6 +471,8 @@ export function SettingsDialog({
                       />
                       <ShortcutInput
                         label="提高一级"
+                        bindingId="ratingUp"
+                        shortcuts={settings.shortcuts}
                         value={settings.shortcuts.ratingUp}
                         onChange={(value) =>
                           onChange({
@@ -420,6 +489,8 @@ export function SettingsDialog({
                       {colorRows.map((row) => (
                         <ShortcutInput
                           key={row.id}
+                          bindingId={`colors.${row.id}`}
+                          shortcuts={settings.shortcuts}
                           label={row.label}
                           value={settings.shortcuts.colors[row.id]}
                           onChange={(value) =>
@@ -435,6 +506,20 @@ export function SettingsDialog({
                       ))}
                     </div>
                   </SettingsGroup>
+                </div>
+              </section>
+            ) : null}
+
+            {activeSection === "maintenance" ? (
+              <section
+                className="settings-page"
+                id="settings-panel-maintenance"
+                role="tabpanel"
+                aria-labelledby="settings-tab-maintenance"
+              >
+                <SettingsPageHeading title="维护" detail="先预览范围，再确认创建独立目录" />
+                <div className="settings-groups">
+                  <LocalMaintenanceSettings />
                 </div>
               </section>
             ) : null}
@@ -510,23 +595,41 @@ function SettingsGroup({
 
 function ShortcutInput({
   label,
+  bindingId,
+  shortcuts,
   value,
   onChange,
 }: {
   label: string;
+  bindingId: string;
+  shortcuts: AppShortcuts;
   value: string;
   onChange: (value: string) => void;
 }) {
+  const [conflict, setConflict] = useState<string | null>(null);
   return (
-    <label className="settings-shortcut-field">
-      <span>{label}</span>
-      <input
-        aria-label={`${label}快捷键`}
-        value={value}
-        maxLength={1}
-        onFocus={(event) => event.currentTarget.select()}
-        onChange={(event) => onChange(event.target.value.slice(-1))}
-      />
-    </label>
+    <div className="settings-shortcut-entry">
+      <label className="settings-shortcut-field">
+        <span>{label}</span>
+        <input
+          aria-label={`${label}快捷键`}
+          value={value}
+          maxLength={1}
+          onFocus={(event) => event.currentTarget.select()}
+          aria-invalid={conflict ? true : undefined}
+          onChange={(event) => {
+            const next = normalizeShortcutKey(event.target.value);
+            const duplicate = shortcutConflict(shortcuts, bindingId, next);
+            setConflict(duplicate);
+            if (!duplicate) onChange(next);
+          }}
+        />
+      </label>
+      {conflict ? (
+        <small className="settings-shortcut-conflict" role="alert">
+          已用于“{conflict}”，请换一个键。
+        </small>
+      ) : null}
+    </div>
   );
 }

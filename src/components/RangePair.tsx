@@ -28,7 +28,7 @@ export function RangePair({
   }
 
   return (
-    <div className="range-filter-card">
+    <div className="range-filter-card compact-photo-range" data-testid={`range-pair-${label}`}>
       <div className="range-filter-heading">
         <strong>{label}</strong>
         <output aria-live="polite">{rangeText}</output>
@@ -63,12 +63,8 @@ export function RangePair({
       </div>
       <div className="range-slider-scale" aria-hidden="true">
         <span>{minHint}</span>
-        <span>0% — 100%</span>
         <span>{maxHint}</span>
       </div>
-      {min !== null || max !== null ? (
-        <div className="range-filter-summary">当前显示：{rangeText}范围内</div>
-      ) : null}
     </div>
   );
 }

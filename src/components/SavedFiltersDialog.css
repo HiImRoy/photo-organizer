@@ -1,0 +1,32 @@
+.photo-app .saved-filters-dialog form,
+.photo-app .saved-filters-dialog li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.photo-app .saved-filters-dialog label,
+.photo-app .saved-filters-dialog li > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.photo-app .saved-filters-dialog input {
+  max-width: 100%;
+  min-height: var(--control-height-compact);
+  padding: 0 8px;
+  color: var(--text);
+  background: var(--panel-inset);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+}
+
+.photo-app .saved-filters-dialog ul {
+  display: grid;
+  gap: 8px;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 0;
+  list-style: none;
+}

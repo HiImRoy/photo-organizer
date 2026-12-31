@@ -1,0 +1,21 @@
+# Topic diagnostic reference fixtures
+
+These two publicly reusable photographs are bounded reference inputs for topic
+diagnostics only. They are not production model assets. Each file was fetched
+from Wikimedia Commons' server-generated 330 px JPEG thumbnail endpoint; no
+full-size source image was downloaded. Both downloaded JPEGs were checked in
+memory for `image/jpeg`, a valid JPEG frame, and dimensions no larger than
+640 px before being written here. The `grid-640` basename denotes the app's
+bounded grid-input family, not the exact encoded dimensions (both happen to be
+330 px wide).
+
+| Fixture                               | Visual reference                                                                               | Source / author                                                                                                                                                                                                                            | Reuse status                                                                                                                                                                                           | Thumbnail URL                                                                                                                                                              | Dimensions / bytes      | SHA-256                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------ |
+| `reference-portrait-grid-640-v1.jpg`  | One adult man (Theodore Roosevelt) standing in a suit beside a railing; single-person portrait | [Wikimedia Commons file page](https://commons.wikimedia.org/wiki/File:Portrait_photograph_of_Theodore_Roosevelt.jpg); Arnold Genthe, Library of Congress, Arnold Genthe Collection                                                         | CC0 1.0 Universal Public Domain Dedication, as stated on the file page ([license deed](https://creativecommons.org/publicdomain/zero/1.0/))                                                            | [330 px JPEG](https://upload.wikimedia.org/wikipedia/commons/thumb/d/d6/Portrait_photograph_of_Theodore_Roosevelt.jpg/330px-Portrait_photograph_of_Theodore_Roosevelt.jpg) | 330 × 267; 16,125 bytes | `f1834bad9ebb45bcd6792bbc733ad8034f96e4cc938de7486f97c9e95af54c6d` |
+| `reference-landscape-grid-640-v1.jpg` | Yosemite mountain, conifer forest, water, and sky; natural landscape                           | [Wikimedia Commons file page](https://commons.wikimedia.org/wiki/File:Yosemite_National_Park_YOSE3441.jpg); National Park Service Digital Image Archives; [NPS image gallery](https://www.nps.gov/storage/images/yose/Webpages/index.html) | The file page identifies it as U.S. federal-government/NPS work in the public domain in the U.S. The NPS archive reuse statement says its images are public domain and must not imply NPS endorsement. | [330 px JPEG](https://upload.wikimedia.org/wikipedia/commons/thumb/1/1f/Yosemite_National_Park_YOSE3441.jpg/330px-Yosemite_National_Park_YOSE3441.jpg)                     | 330 × 220; 26,768 bytes | `ab5de2cc1b277717409e50834214cd0292e6641fca90606b5a27f5e1fac0b80e` |
+
+The portrait page identifies the photograph as made from a negative dated 8
+September 1916 and lists Arnold Genthe as photographer. The landscape page
+attributes the image to the National Park Service Digital Image Archives and
+links to the gallery's reuse terms. No inference is made here about rights
+outside the jurisdictions stated by those source records.

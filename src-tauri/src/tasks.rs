@@ -13,7 +13,7 @@ pub struct TaskRegistry {
 
 #[derive(Debug, Default)]
 pub struct SourceScanRegistry {
-    active: Mutex<Vec<String>>,
+    active: Mutex<Vec<(String, &'static str)>>,
 }
 
 #[derive(Debug)]
@@ -23,16 +23,23 @@ pub struct SourceScanGuard {
 }
 
 impl SourceScanRegistry {
-    pub fn try_acquire(self: &Arc<Self>, identity_key: &str) -> Option<SourceScanGuard> {
+    /// `operation` 是本次占用的类型（"扫描"/"删除"），冲突时用于生成准确的提示文案。
+    pub fn try_acquire(
+        self: &Arc<Self>,
+        identity_key: &str,
+        operation: &'static str,
+    ) -> Result<SourceScanGuard, String> {
         let mut active = self.active.lock();
-        if active.iter().any(|current| {
+        if let Some((_, running_operation)) = active.iter().find(|(current, _)| {
             is_same_or_descendant(current, identity_key)
                 || is_same_or_descendant(identity_key, current)
         }) {
-            return None;
+            return Err(format!(
+                "该图库或其嵌套图库正在{running_operation}，请稍后重试"
+            ));
         }
-        active.push(identity_key.to_owned());
-        Some(SourceScanGuard {
+        active.push((identity_key.to_owned(), operation));
+        Ok(SourceScanGuard {
             registry: self.clone(),
             identity_key: identity_key.to_owned(),
         })
@@ -44,7 +51,7 @@ impl Drop for SourceScanGuard {
         self.registry
             .active
             .lock()
-            .retain(|current| current != &self.identity_key);
+            .retain(|(current, _)| current != &self.identity_key);
     }
 }
 
@@ -258,11 +265,20 @@ mod tests {
     #[test]
     fn overlapping_source_scans_are_serialized() {
         let registry = Arc::new(SourceScanRegistry::default());
-        let parent = registry.try_acquire("c:/photos").expect("parent lock");
-        assert!(registry.try_acquire("c:/photos/child").is_none());
-        assert!(registry.try_acquire("c:/photos-other").is_some());
+        let parent = registry
+            .try_acquire("c:/photos", "扫描")
+            .expect("parent lock");
+        assert_eq!(
+            registry.try_acquire("c:/photos/child", "扫描").unwrap_err(),
+            "该图库或其嵌套图库正在扫描，请稍后重试".to_owned()
+        );
+        assert_eq!(
+            registry.try_acquire("c:/photos/child", "删除").unwrap_err(),
+            "该图库或其嵌套图库正在扫描，请稍后重试".to_owned()
+        );
+        assert!(registry.try_acquire("c:/photos-other", "扫描").is_ok());
         drop(parent);
-        assert!(registry.try_acquire("c:/photos/child").is_some());
+        assert!(registry.try_acquire("c:/photos/child", "扫描").is_ok());
     }
 
     #[test]

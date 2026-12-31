@@ -1,0 +1,37 @@
+/* Scroll-scrubber bubble for the single-preview filmstrip: parks above the
+   strip's horizontal scrollbar thumb and names the photo under it (position
+   counter, file name, capture date). Positioned by FilmstripScrollHint.js
+   relative to .single-workspace. */
+.photo-app .single-workspace {
+  position: relative;
+}
+
+.photo-app .filmstrip-scroll-hint {
+  position: absolute;
+  z-index: 30;
+  max-width: 320px;
+  padding: 5px 10px;
+  border: 1px solid var(--line-visible);
+  border-radius: 8px;
+  background: rgba(28, 32, 38, 0.92);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transform: translate(-50%, calc(-100% - 6px));
+  pointer-events: none;
+}
+
+.photo-app .filmstrip-scroll-hint.is-visible {
+  opacity: 1;
+}
+
+.photo-app.theme-light .filmstrip-scroll-hint {
+  border-color: rgba(0, 0, 0, 0.14);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--text-high);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}

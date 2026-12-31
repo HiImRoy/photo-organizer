@@ -24,21 +24,35 @@ use crate::db::{
     CatalogRuntimeIdentity, CopyExportJobContext, CopyExportJobItem, CopyExportJobPage,
     CopyExportJobPageItem, CopyExportPlanBinding, RecentCopyExportJobRecord, Repository,
 };
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, display_path};
 use crate::export_file_safety::{
     CommittedTargetIdentity, DurableFileIdentity, FileOperationService, FileSnapshot,
     GrantedParent, ProtectedRoot,
 };
 use crate::models::{
-    CopyExportRules, CreateOrganizationPlanV2Request, OrganizationPlanScopeV2, OrganizationPlanV2,
-    OrganizationTargetV2, RecentOrganizationPlanV2,
+    CopyExportNamePreset, CopyExportRules, CreateOrganizationPlanV2Request,
+    OrganizationPlanScopeV2, OrganizationPlanV2, OrganizationTargetV2, RecentOrganizationPlanV2,
 };
-use crate::source_identity::{identity_key, paths_overlap};
+use crate::source_identity::{identity_key, is_same_or_descendant, paths_overlap};
 
 const GRANT_TTL: Duration = Duration::from_secs(5 * 60);
 const AUTHORIZATION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_GRANTS: usize = 64;
 const MAX_AUTHORIZATIONS: usize = 64;
+const MAX_NAME_PRESETS: usize = 50;
+const NAME_PRESET_PREFERENCE_KEY: &str = "copy_export_name_presets";
+
+/// One rendered sample for the naming builder.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyExportNamePreview {
+    pub source_name: String,
+    /// Empty when `problem` explains why this name cannot be produced.
+    pub target_name: String,
+    pub time_source: crate::models::CopyTimeSource,
+    pub effective_time: Option<String>,
+    pub problem: Option<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,6 +296,7 @@ impl CopyExportService {
         let protected = self.current_protected_roots()?;
         let lease = GrantedParent::grant_existing(path, &protected)?;
         let grant_path = lease.path().to_path_buf();
+        reject_parent_inside_protected(&grant_path, &protected)?;
         let grant_identity = lease.identity()?.clone();
         let id = Uuid::new_v4().to_string();
         let mut runtime = self.lock_runtime()?;
@@ -303,7 +318,7 @@ impl CopyExportService {
         );
         Ok(crate::models::TargetParentGrantResponse {
             grant_id: id,
-            display_path: grant_path.to_string_lossy().into_owned(),
+            display_path: display_path(&grant_path),
         })
     }
 
@@ -377,6 +392,114 @@ impl CopyExportService {
             .list_recent_organization_plans_v2(limit.min(100))
     }
 
+    /// Render the naming rules against real photos of the current scope so the
+    /// builder can show exactly what the files will be called.
+    pub fn preview_names(
+        &self,
+        scope: OrganizationPlanScopeV2,
+        rules: CopyExportRules,
+        limit: u32,
+    ) -> AppResult<Vec<CopyExportNamePreview>> {
+        crate::copy_export_naming::validate_rules(&rules.file_name)
+            .map_err(AppError::InvalidArgument)?;
+        let assets = self
+            .repository
+            .sample_organization_scope_v2(&scope, limit.clamp(1, 5))?;
+        Ok(assets
+            .iter()
+            .enumerate()
+            .map(|(index, asset)| {
+                let resolved = crate::copy_export_time::resolve_time(
+                    asset.capture_time.as_deref(),
+                    &asset.file_name,
+                    asset.modified_at,
+                    rules.missing_capture_time_policy,
+                );
+                let rendered = crate::copy_export_naming::render_file_name(
+                    &rules.file_name,
+                    asset,
+                    index as u32 + 1,
+                    &resolved,
+                );
+                match rendered {
+                    Ok(name) => {
+                        let file_name = if rules.layout == crate::models::CopyExportLayout::Flat
+                            && !resolved.is_known()
+                            && rules.mark_unknown_time_in_flat
+                        {
+                            format!(
+                                "{}{}",
+                                crate::copy_export_time::UNKNOWN_FLAT_PREFIX,
+                                name.file_name
+                            )
+                        } else {
+                            name.file_name
+                        };
+                        CopyExportNamePreview {
+                            source_name: asset.file_name.clone(),
+                            target_name: file_name,
+                            time_source: resolved.source,
+                            effective_time: resolved.text(),
+                            problem: None,
+                        }
+                    }
+                    Err(error) => CopyExportNamePreview {
+                        source_name: asset.file_name.clone(),
+                        target_name: String::new(),
+                        time_source: resolved.source,
+                        effective_time: resolved.text(),
+                        problem: Some(error.user_detail()),
+                    },
+                }
+            })
+            .collect())
+    }
+
+    pub fn list_name_presets(&self) -> AppResult<Vec<CopyExportNamePreset>> {
+        let Some(raw) = self
+            .repository
+            .workflow_preference(NAME_PRESET_PREFERENCE_KEY)?
+        else {
+            return Ok(Vec::new());
+        };
+        // A corrupt preference must not block exporting; it reads as empty.
+        Ok(serde_json::from_str(&raw).unwrap_or_default())
+    }
+
+    pub fn save_name_presets(
+        &self,
+        presets: Vec<CopyExportNamePreset>,
+    ) -> AppResult<Vec<CopyExportNamePreset>> {
+        if presets.len() > MAX_NAME_PRESETS {
+            return Err(AppError::InvalidArgument(format!(
+                "最多保存 {MAX_NAME_PRESETS} 个命名预设"
+            )));
+        }
+        let mut cleaned = Vec::with_capacity(presets.len());
+        for preset in presets {
+            let name = preset.name.trim();
+            if name.is_empty() {
+                return Err(AppError::InvalidArgument("预设名称不能为空".into()));
+            }
+            crate::copy_export_naming::validate_rules(&preset.file_name)
+                .map_err(AppError::InvalidArgument)?;
+            cleaned.push(CopyExportNamePreset {
+                id: if preset.id.trim().is_empty() {
+                    uuid::Uuid::new_v4().to_string()
+                } else {
+                    preset.id
+                },
+                name: name.chars().take(40).collect(),
+                file_name: preset.file_name,
+            });
+        }
+        self.repository.set_workflow_preference(
+            NAME_PRESET_PREFERENCE_KEY,
+            &serde_json::to_string(&cleaned)?,
+        )?;
+        Ok(cleaned)
+    }
+
     /// Inspect current identities and mint a one-use authorization token.
     /// `resource_id` is a plan ID for copy and a job ID for resume/rollback.
     pub fn preflight(
@@ -393,6 +516,20 @@ impl CopyExportService {
             operation,
         };
         self.lock_runtime()?.authorizations.revoke_latest(&key);
+
+        let plan_id = match operation {
+            CopyExportOperationKind::Copy => resource_id.to_owned(),
+            CopyExportOperationKind::Resume | CopyExportOperationKind::Rollback => {
+                self.repository
+                    .load_copy_export_context(resource_id)?
+                    .plan_id
+            }
+        };
+        if self.repository.is_restored_readonly_export_plan(&plan_id)? {
+            return Err(unsafe_export(
+                "restored export history is read-only; create a new plan",
+            ));
+        }
 
         let catalog = self.repository.catalog_runtime_identity()?;
         let latest_roots = self.current_protected_roots()?;
@@ -661,6 +798,14 @@ impl CopyExportService {
         decision: CopyItemReconcileDecision,
     ) -> AppResult<()> {
         let context = self.repository.load_copy_export_context(job_id)?;
+        if self
+            .repository
+            .is_restored_readonly_export_plan(&context.plan_id)?
+        {
+            return Err(unsafe_export(
+                "restored export history is read-only; create a new plan",
+            ));
+        }
         let item = context
             .items
             .iter()
@@ -955,7 +1100,7 @@ impl CopyExportService {
         Ok(())
     }
 
-    fn ensure_runner_idle(&self) -> AppResult<()> {
+    pub(crate) fn ensure_runner_idle(&self) -> AppResult<()> {
         let mut runtime = self.lock_runtime()?;
         runtime
             .runners
@@ -1172,8 +1317,14 @@ fn validate_copy_plan(plan: &OrganizationPlanV2) -> AppResult<()> {
         || plan.summary.eligible_count == 0
         || plan.summary.blocked_count > 0
     {
-        return Err(AppError::InvalidArgument(
-            "copy plan is not ready for execution".into(),
+        return Err(AppError::user_facing(
+            "copy_plan_not_ready",
+            "这份预览还不能执行",
+            format!(
+                "预览中有 {} 个文件无法复制，{} 个可以复制。",
+                plan.summary.blocked_count, plan.summary.eligible_count,
+            ),
+            "请在文件清单中查看每个文件的原因，调整规则后重新生成预览。",
         ));
     }
     Ok(())
@@ -1270,13 +1421,41 @@ fn merge_protected_roots(
 
 fn reject_output_overlap(path: &Path, protected: &[ProtectedRoot]) -> AppResult<()> {
     let candidate = identity_key(path);
-    if protected
+    if let Some(root) = protected
         .iter()
-        .any(|root| paths_overlap(&candidate, &identity_key(&root.path)))
+        .find(|root| paths_overlap(&candidate, &identity_key(&root.path)))
     {
-        return Err(AppError::UnsafePath(path.to_path_buf()));
+        return Err(overlap_error(path, root));
     }
     Ok(())
+}
+
+/// Reject a granted parent that already sits inside (or on) a protected root.
+/// A parent that merely contains a protected root stays acceptable, because
+/// the new child directory can still land beside it; that case is re-checked
+/// once the child name is known.
+fn reject_parent_inside_protected(path: &Path, protected: &[ProtectedRoot]) -> AppResult<()> {
+    let candidate = identity_key(path);
+    if let Some(root) = protected
+        .iter()
+        .find(|root| is_same_or_descendant(&identity_key(&root.path), &candidate))
+    {
+        return Err(overlap_error(path, root));
+    }
+    Ok(())
+}
+
+fn overlap_error(target: &Path, root: &ProtectedRoot) -> AppError {
+    AppError::user_facing(
+        "target_overlaps_protected_root",
+        "目标位置在受保护的目录里",
+        format!(
+            "目标位置 {} 位于 {} 之内或与之相同。复制出的副本会被重新扫描成新照片，回滚时也可能误删原图。",
+            display_path(target),
+            display_path(&root.path),
+        ),
+        "请选择该目录之外的位置，例如与图库同级的另一个文件夹，然后重新生成预览。",
+    )
 }
 
 fn validate_child_name(name: &str) -> AppResult<()> {

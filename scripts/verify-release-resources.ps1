@@ -8,7 +8,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $modelRoot = Join-Path $projectRoot 'src-tauri\resources\models'
 $placesRoot = Join-Path $modelRoot 'places365-resnet18'
 $siglipRoot = Join-Path $modelRoot 'siglip2-base-patch16-224'
-$subjectRoot = Join-Path $modelRoot 'subject-picodet'
+$subjectRoot = Join-Path $modelRoot 'subject-yolo11l'
 $faceRoot = Join-Path $modelRoot 'subject-yunet'
 $runtimeRoot = Join-Path $projectRoot 'src-tauri\resources\runtime'
 $required = @(
@@ -17,7 +17,8 @@ $required = @(
     @{ Path = (Join-Path $placesRoot 'IO_places365.txt'); Sha256 = '0a65ceb7264413a15bb069a87be7ecf9ebb572a6803d48de2827a1d25fe287ba' },
     @{ Path = (Join-Path $siglipRoot 'model_int8.onnx'); Sha256 = 'bfe28fe2ccdb685874586648035ea349593e487ce33bd0939b28813681a8f167' },
     @{ Path = (Join-Path $siglipRoot 'tokenizer.json'); Sha256 = 'cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322' },
-    @{ Path = (Join-Path $subjectRoot 'picodet_s_320_lcnet_postprocessed.onnx'); Sha256 = '09fc88131be8ad224f13739a5cf8fc838600d76a77539af7f0400fa90506c5f3' },
+    @{ Path = (Join-Path $subjectRoot 'yolo11l_640.onnx'); Sha256 = 'bbda00a6837332d5a747c0b70e0fec67bedea299b526dccb7489aa37b99159b5' },
+    @{ Path = (Join-Path $subjectRoot 'coco80.txt'); Sha256 = 'bd17f1ee35d5f3c862a4894605855abbb9dda4b0621fdb0ac4c2c8c7bb7e730a' },
     @{ Path = (Join-Path $faceRoot 'face_detection_yunet_2023mar.onnx'); Sha256 = '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4' },
     @{ Path = (Join-Path $runtimeRoot 'onnxruntime.dll'); Sha256 = '03bd80df147fcbbec55fea8bc6f7bdd02b84878992adb04f6ddca03cd5342fad' },
     @{ Path = (Join-Path $runtimeRoot 'onnxruntime_providers_shared.dll'); Sha256 = '534b5ebdd6d78aae96b33cfc9b44444e4b424645417f0b58faebae2c004d5982' },
@@ -25,8 +26,9 @@ $required = @(
     @{ Path = (Join-Path $placesRoot 'MODEL-SOURCE.md'); Sha256 = $null },
     @{ Path = (Join-Path $siglipRoot 'config.json'); Sha256 = $null },
     @{ Path = (Join-Path $siglipRoot 'preprocessor_config.json'); Sha256 = $null },
+    @{ Path = (Join-Path $siglipRoot 'tokenizer_config.json'); Sha256 = $null },
+    @{ Path = (Join-Path $siglipRoot 'special_tokens_map.json'); Sha256 = $null },
     @{ Path = (Join-Path $siglipRoot 'MODEL-SOURCE.md'); Sha256 = $null },
-    @{ Path = (Join-Path $subjectRoot 'coco80.txt'); Sha256 = $null },
     @{ Path = (Join-Path $subjectRoot 'MODEL-SOURCE.md'); Sha256 = $null },
     @{ Path = (Join-Path $faceRoot 'MODEL-SOURCE.md'); Sha256 = $null },
     @{ Path = (Join-Path $runtimeRoot 'ONNXRUNTIME-LICENSE.txt'); Sha256 = $null },

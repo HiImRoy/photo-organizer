@@ -64,6 +64,7 @@
 
 .photo-app .task-status-popover .scan-panel-copy,
 .photo-app .task-status-popover .task-detail-heading > span {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
 }
@@ -80,6 +81,23 @@
 
 .photo-app .task-status-popover .task-scope-label {
   margin-top: 0;
+}
+
+.photo-app .task-status-popover .task-detail-timing {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.photo-app .task-status-popover .task-detail-heading .task-detail-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+
+.photo-app .task-status-popover .task-detail-heading .task-detail-info .task-detail-timing {
+  margin-left: auto;
 }
 
 .photo-app .task-status-popover .scan-panel-copy small {
@@ -139,7 +157,7 @@
   max-width: 100%;
 }
 
-.scan-performance {
+.scan-processing-counts {
   box-sizing: border-box;
   min-width: 0;
   margin-top: 8px;
@@ -149,7 +167,15 @@
   background: var(--panel-inset);
 }
 
-.scan-performance-heading {
+.photo-app .task-status-popover .task-detail-heading :is(.task-batch-info, .task-batch-reason) {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.scan-processing-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -158,20 +184,14 @@
   font-size: 9px;
 }
 
-.scan-performance-heading span,
-.scan-performance-note {
-  color: var(--text-muted);
-  font-size: 8px;
-}
-
-.scan-performance-grid {
+.scan-processing-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px 12px;
   margin: 7px 0 0;
 }
 
-.scan-performance-grid > div {
+.scan-processing-grid > div {
   display: flex;
   min-width: 0;
   align-items: baseline;
@@ -179,32 +199,18 @@
   gap: 8px;
 }
 
-.scan-performance-grid dt {
+.scan-processing-grid dt {
   min-width: 0;
   color: var(--text-muted);
   font-size: 8px;
 }
 
-.scan-performance-grid dd {
+.scan-processing-grid dd {
   margin: 0;
   color: var(--text);
   font-size: 8px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.scan-performance-grid > .is-child {
-  padding-left: 7px;
-}
-
-.scan-performance-grid > .is-child dt,
-.scan-performance-grid > .is-child dd {
-  color: var(--text-muted);
-}
-
-.scan-performance-note {
-  margin: 7px 0 0;
-  line-height: 1.4;
 }
 
 @media (max-width: 860px) {

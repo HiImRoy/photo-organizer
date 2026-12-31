@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::db::{Repository, SemanticAssetCandidate, is_terminal_semantic_job_status};
 use crate::error::{AppError, AppResult};
@@ -12,11 +13,38 @@ use crate::semantic::{
 };
 use crate::subject::{SubjectAnalysisOutput, SubjectClassifier};
 use crate::tasks::{SemanticControlSignal, SemanticTaskJobState, SemanticTaskRegistry};
-use crate::topics;
 
 // Keep CPU inference small enough for ordinary desktops; DirectML may use a wider
 // application analysis batch after the GPU capacity tier has been checked.
 pub(crate) const SEMANTIC_BATCH_SIZE: usize = 4;
+
+// Runtime measurements belong to the current process. The catalog keeps its
+// existing durable job history independently of these transient measurements.
+fn runtime_metrics() -> &'static parking_lot::Mutex<HashMap<String, SemanticProgress>> {
+    static METRICS: OnceLock<parking_lot::Mutex<HashMap<String, SemanticProgress>>> =
+        OnceLock::new();
+    METRICS.get_or_init(Default::default)
+}
+
+fn remember_runtime_metrics(progress: &SemanticProgress) -> SemanticProgress {
+    let mut metrics = runtime_metrics().lock();
+    if metrics.len() >= 128 && !metrics.contains_key(&progress.job_id) {
+        if let Some(key) = metrics.keys().next().cloned() {
+            metrics.remove(&key);
+        }
+    }
+    metrics.insert(progress.job_id.clone(), progress.clone());
+    progress.clone()
+}
+
+pub(crate) fn with_runtime_metrics(mut progress: SemanticProgress) -> SemanticProgress {
+    if let Some(saved) = runtime_metrics().lock().get(&progress.job_id) {
+        progress.requested_batch_size = saved.requested_batch_size;
+        progress.actual_batch_size = saved.actual_batch_size;
+        progress.batch_reduction_reason = saved.batch_reduction_reason.clone();
+    }
+    progress
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SemanticWorkerAction {
@@ -35,7 +63,7 @@ where
 {
     match repository.update_semantic_job_progress_if_active(progress) {
         Ok(true) => {
-            emit(progress.clone());
+            emit(remember_runtime_metrics(progress));
             Ok(true)
         }
         Ok(false) => Ok(false),
@@ -140,8 +168,17 @@ where
     })?;
     let thread_job_id = job_id.clone();
     let backend = classifier.status().selected_backend.unwrap_or(backend);
-    let gpu_capabilities = crate::gpu::detect_gpu_capabilities();
-    let max_batch_size = analysis_batch_limit_for_backend(&gpu_capabilities, backend);
+    let requested_batch_size = if batch_size == 0 {
+        SEMANTIC_BATCH_SIZE
+    } else {
+        batch_size
+    };
+    let mut gpu_capabilities = crate::gpu::detect_gpu_capabilities();
+    if backend == ExecutionBackend::DirectMl {
+        crate::gpu::enrich_with_live_memory(&mut gpu_capabilities);
+    }
+    let max_batch_size =
+        analysis_batch_limit_for_backend(&gpu_capabilities, backend, requested_batch_size);
     debug_assert!(
         max_batch_size
             <= if backend == ExecutionBackend::DirectMl {
@@ -150,11 +187,7 @@ where
                 CPU_ANALYSIS_BATCH_LIMIT
             }
     );
-    let batch_size = if batch_size == 0 {
-        SEMANTIC_BATCH_SIZE
-    } else {
-        batch_size.clamp(1, max_batch_size)
-    };
+    let batch_size = requested_batch_size.clamp(1, max_batch_size);
     let subject_backend = subject_classifier
         .as_ref()
         .and_then(|classifier| classifier.status().selected_backend)
@@ -187,9 +220,19 @@ where
                     model_name: classifier.result_metadata().name,
                     model_version: classifier.result_metadata().version,
                     error: None,
+                    ..SemanticProgress::default()
             });
             progress.execution_backend = Some(backend.id().into());
             progress.error = None;
+            progress.requested_batch_size = Some(requested_batch_size);
+            progress.actual_batch_size = Some(batch_size);
+            progress.batch_reduction_reason = (batch_size < requested_batch_size).then(|| {
+                if backend == ExecutionBackend::DirectMl {
+                    "根据设备可用显存限制初始批量".into()
+                } else {
+                    "根据 CPU 批量上限调整".into()
+                }
+            });
             let startup_action = control.with_job_lock(|job| {
                 if is_terminal_semantic_job_status(&progress.status) {
                     job.mark_terminal();
@@ -247,7 +290,11 @@ where
                 return;
             }
 
-            for candidate_batch in candidates.chunks(batch_size) {
+            let mut effective_batch_size = batch_size;
+            let mut batch_offset = 0;
+            while batch_offset < candidates.len() {
+                let batch_end = (batch_offset + effective_batch_size).min(candidates.len());
+                let candidate_batch = &candidates[batch_offset..batch_end];
                 loop {
                     match control.wait_until_runnable() {
                         SemanticControlSignal::Cancel => {
@@ -454,8 +501,24 @@ where
                                 .expect("validated semantic thumbnail path")
                         })
                         .collect::<Vec<_>>();
-                    let outputs =
-                        classify_batch_with_fallback(classifier.as_ref(), &cache_ready, &paths, backend);
+                    let previous_batch_size = effective_batch_size;
+                    let outputs = classify_batch_with_capacity_backoff(
+                        classifier.as_ref(),
+                        &cache_ready,
+                        &paths,
+                        backend,
+                        &mut effective_batch_size,
+                    );
+                    progress.actual_batch_size = Some(effective_batch_size);
+                    if effective_batch_size < previous_batch_size {
+                        progress.batch_reduction_reason = Some(
+                            if classifier.status().selected_backend == Some(ExecutionBackend::Cpu) {
+                                "GPU 推理回退至 CPU，已降低批量"
+                            } else {
+                                "GPU 显存不足，已降低后续批量"
+                            }.into()
+                        );
+                    }
                     progress.execution_backend = Some(
                         classifier
                             .status()
@@ -474,36 +537,15 @@ where
                     });
                     let mut successful = Vec::with_capacity(cache_ready.len());
 
-                    for (index, ((candidate, path), output)) in
-                        cache_ready.iter().zip(paths).zip(outputs).enumerate()
+                    for ((candidate, path), output) in cache_ready.iter().zip(paths).zip(outputs)
                     {
                         match output {
-                            Ok(mut output) => {
+                            Ok(output) => {
                                 // Topic predictions are persisted independently from subject
                                 // predictions. A detected person, animal, or vehicle is
                                 // evidence about the contents of the frame, not a replacement
                                 // for the photographer-facing topic selected by SigLIP2.
-                                let subject_output = subject_outputs
-                                    .as_ref()
-                                    .and_then(|outputs| outputs.get(index))
-                                    .and_then(|result| result.as_ref().ok());
-                                if let Err(error) = gate_portrait_topic(
-                                    classifier.as_ref(),
-                                    &mut output,
-                                    subject_output,
-                                    backend,
-                                ) {
-                                    let error = error.to_string();
-                                    progress.failed += 1;
-                                    progress.error = Some(error.clone());
-                                    let _ = repository.fail_semantic_item(
-                                        &thread_job_id,
-                                        candidate.id,
-                                        &error,
-                                    );
-                                } else {
-                                    successful.push((*candidate, output));
-                                }
+                                successful.push((*candidate, output));
                             }
                             Err(error) => {
                                 progress.failed += 1;
@@ -647,6 +689,7 @@ where
                     registry.remove(&thread_job_id);
                     return;
                 }
+                batch_offset = batch_end;
             }
 
             loop {
@@ -733,102 +776,6 @@ fn classify_subject_batch_with_fallback(
     backend: ExecutionBackend,
 ) -> Vec<Result<SubjectAnalysisOutput, String>> {
     classify_subject_batch_adaptively(classifier, candidates, paths, backend)
-}
-
-fn gate_portrait_topic(
-    classifier: &dyn SemanticClassifier,
-    output: &mut SemanticAnalysisOutput,
-    subject_output: Option<&SubjectAnalysisOutput>,
-    backend: ExecutionBackend,
-) -> Result<(), SemanticError> {
-    if !output
-        .predictions
-        .iter()
-        .any(|prediction| prediction.label_id == "photo_portrait")
-    {
-        return Ok(());
-    }
-
-    let Some(subject_output) = subject_output else {
-        remove_portrait_prediction(output);
-        return Ok(());
-    };
-    let subject_score = subject_output
-        .predictions
-        .iter()
-        .filter(|prediction| {
-            prediction.label_id == "single_person" || prediction.label_id == "multiple_people"
-        })
-        .map(|prediction| prediction.similarity)
-        .max_by(f32::total_cmp);
-    let Some(subject_score) = subject_score else {
-        remove_portrait_prediction(output);
-        return Ok(());
-    };
-    if subject_score < topics::PORTRAIT_SUBJECT_SCORE_THRESHOLD
-        || subject_output.person_crops.is_empty()
-    {
-        remove_portrait_prediction(output);
-        return Ok(());
-    }
-
-    let crop_paths = subject_output
-        .person_crops
-        .iter()
-        .map(|crop| crop.path.clone())
-        .collect::<Vec<_>>();
-    let backend = classifier.status().selected_backend.unwrap_or(backend);
-    let crop_outputs = match classifier.classify_batch(&crop_paths, backend) {
-        Ok(outputs) if outputs.len() == crop_paths.len() => outputs,
-        Ok(outputs) => {
-            return Err(SemanticError::Inference(format!(
-                "portrait crop topic gate returned {} results for {} crops",
-                outputs.len(),
-                crop_paths.len()
-            )));
-        }
-        Err(error) => return Err(error),
-    };
-
-    let allowed = crop_outputs.iter().any(|crop_output| {
-        topic_score_and_margin(crop_output, "photo_portrait").is_some_and(|(score, margin)| {
-            topics::portrait_gate_allows(subject_score, score, margin)
-        })
-    });
-    if !allowed {
-        remove_portrait_prediction(output);
-    }
-    Ok(())
-}
-
-fn remove_portrait_prediction(output: &mut SemanticAnalysisOutput) {
-    output
-        .predictions
-        .retain(|prediction| prediction.label_id != "photo_portrait");
-}
-
-fn topic_score_and_margin(output: &SemanticAnalysisOutput, label_id: &str) -> Option<(f32, f32)> {
-    let target = output
-        .raw_similarities
-        .iter()
-        .find(|similarity| {
-            similarity.category_group == "topic_candidate"
-                && similarity.label_id == label_id
-                && topics::is_active_topic_id(&similarity.label_id)
-        })?
-        .similarity;
-    let strongest_other = output
-        .raw_similarities
-        .iter()
-        .filter(|similarity| {
-            similarity.category_group == "topic_candidate"
-                && similarity.label_id != label_id
-                && topics::is_active_topic_id(&similarity.label_id)
-        })
-        .map(|similarity| similarity.similarity)
-        .max_by(f32::total_cmp)
-        .unwrap_or(0.0);
-    Some((target, target - strongest_other))
 }
 
 fn classify_subject_batch_adaptively(
@@ -1003,13 +950,36 @@ fn analysis_path(candidate: &SemanticAssetCandidate, thumbnail_dir: &Path) -> Op
     Some(analysis_file)
 }
 
+#[cfg(test)]
 fn classify_batch_with_fallback(
     classifier: &dyn SemanticClassifier,
     candidates: &[&SemanticAssetCandidate],
     paths: &[PathBuf],
     backend: ExecutionBackend,
 ) -> Vec<Result<SemanticAnalysisOutput, String>> {
-    classify_batch_adaptively(classifier, candidates, paths, backend)
+    let mut effective_batch_size = paths.len().max(1);
+    classify_batch_with_capacity_backoff(
+        classifier,
+        candidates,
+        paths,
+        backend,
+        &mut effective_batch_size,
+    )
+}
+
+fn classify_batch_with_capacity_backoff(
+    classifier: &dyn SemanticClassifier,
+    candidates: &[&SemanticAssetCandidate],
+    paths: &[PathBuf],
+    backend: ExecutionBackend,
+    effective_batch_size: &mut usize,
+) -> Vec<Result<SemanticAnalysisOutput, String>> {
+    let outputs =
+        classify_batch_adaptively(classifier, candidates, paths, backend, effective_batch_size);
+    if classifier.status().selected_backend == Some(ExecutionBackend::Cpu) {
+        *effective_batch_size = (*effective_batch_size).min(CPU_ANALYSIS_BATCH_LIMIT);
+    }
+    outputs
 }
 
 fn classify_batch_adaptively(
@@ -1017,9 +987,31 @@ fn classify_batch_adaptively(
     candidates: &[&SemanticAssetCandidate],
     paths: &[PathBuf],
     backend: ExecutionBackend,
+    effective_batch_size: &mut usize,
 ) -> Vec<Result<SemanticAnalysisOutput, String>> {
     debug_assert_eq!(candidates.len(), paths.len());
     let backend = classifier.status().selected_backend.unwrap_or(backend);
+    if backend == ExecutionBackend::Cpu {
+        *effective_batch_size = (*effective_batch_size).min(CPU_ANALYSIS_BATCH_LIMIT);
+    }
+    if paths.len() > *effective_batch_size {
+        let split_at = (*effective_batch_size).clamp(1, paths.len() - 1);
+        let mut results = classify_batch_adaptively(
+            classifier,
+            &candidates[..split_at],
+            &paths[..split_at],
+            backend,
+            effective_batch_size,
+        );
+        results.extend(classify_batch_adaptively(
+            classifier,
+            &candidates[split_at..],
+            &paths[split_at..],
+            backend,
+            effective_batch_size,
+        ));
+        return results;
+    }
     match classifier.classify_batch(paths, backend) {
         Ok(outputs) if outputs.len() == paths.len() => outputs.into_iter().map(Ok).collect(),
         Ok(outputs) => {
@@ -1040,12 +1032,14 @@ fn classify_batch_adaptively(
                     &candidates[..midpoint],
                     &paths[..midpoint],
                     backend,
+                    effective_batch_size,
                 );
                 results.extend(classify_batch_adaptively(
                     classifier,
                     &candidates[midpoint..],
                     &paths[midpoint..],
                     backend,
+                    effective_batch_size,
                 ));
                 results
             } else {
@@ -1062,24 +1056,38 @@ fn classify_batch_adaptively(
             }
         }
         Err(batch_error) if paths.len() > 1 => {
-            log::warn!(
-                "semantic {} batch of {} thumbnails failed; backing off to smaller batches: {}",
-                backend.id(),
-                paths.len(),
-                batch_error
-            );
+            let is_capacity_failure = matches!(&batch_error, SemanticError::BatchCapacity(_));
+            if is_capacity_failure {
+                *effective_batch_size = (*effective_batch_size).min((paths.len() / 2).max(1));
+                log::warn!(
+                    "semantic {} batch of {} thumbnails exceeded GPU batch capacity; reducing the remaining task batch limit to {}: {}",
+                    backend.id(),
+                    paths.len(),
+                    *effective_batch_size,
+                    batch_error
+                );
+            } else {
+                log::warn!(
+                    "semantic {} batch of {} thumbnails failed; backing off to smaller batches: {}",
+                    backend.id(),
+                    paths.len(),
+                    batch_error
+                );
+            }
             let midpoint = paths.len() / 2;
             let mut results = classify_batch_adaptively(
                 classifier,
                 &candidates[..midpoint],
                 &paths[..midpoint],
                 backend,
+                effective_batch_size,
             );
             results.extend(classify_batch_adaptively(
                 classifier,
                 &candidates[midpoint..],
                 &paths[midpoint..],
                 backend,
+                effective_batch_size,
             ));
             results
         }
@@ -1144,6 +1152,29 @@ mod tests {
         assert_eq!(SEMANTIC_BATCH_SIZE, 4);
     }
 
+    #[test]
+    fn runtime_batch_metrics_are_available_on_progress_queries() {
+        let progress = SemanticProgress {
+            job_id: "runtime-metrics-fixture".into(),
+            requested_batch_size: Some(24),
+            actual_batch_size: Some(6),
+            batch_reduction_reason: Some("GPU 显存不足，已降低后续批量".into()),
+            ..SemanticProgress::default()
+        };
+        remember_runtime_metrics(&progress);
+        let queried = with_runtime_metrics(SemanticProgress {
+            job_id: progress.job_id.clone(),
+            ..SemanticProgress::default()
+        });
+        assert_eq!(queried.requested_batch_size, Some(24));
+        assert_eq!(queried.actual_batch_size, Some(6));
+        assert_eq!(
+            queried.batch_reduction_reason,
+            progress.batch_reduction_reason
+        );
+        runtime_metrics().lock().remove(&progress.job_id);
+    }
+
     struct RecordingClassifier {
         calls: Mutex<Vec<Vec<PathBuf>>>,
     }
@@ -1180,53 +1211,6 @@ mod tests {
             self.calls.lock().push(images.to_vec());
             Err(SemanticError::Inference("test failure".into()))
         }
-    }
-
-    #[test]
-    fn portrait_crop_topic_failure_is_not_saved_as_semantic_success() {
-        let classifier = RecordingClassifier {
-            calls: Mutex::new(Vec::new()),
-        };
-        let mut topic_output = SemanticAnalysisOutput {
-            predictions: vec![crate::semantic::SemanticPrediction {
-                label_id: "photo_portrait".into(),
-                display_name: "人像".into(),
-                category_group: "scene".into(),
-                similarity: 0.8,
-                threshold: 0.5,
-                is_primary: true,
-            }],
-            embedding: Vec::new(),
-            raw_similarities: Vec::new(),
-        };
-        let subject_output = SubjectAnalysisOutput {
-            predictions: vec![crate::subject::SubjectPrediction {
-                label_id: "single_person".into(),
-                display_name: "单人".into(),
-                category_group: "subject".into(),
-                similarity: 0.99,
-                threshold: 0.45,
-            }],
-            person_crops: vec![crate::subject::PersonCrop {
-                path: PathBuf::from("cache/person-crop.jpg"),
-                subject_score: 0.99,
-            }],
-        };
-
-        let result = gate_portrait_topic(
-            &classifier,
-            &mut topic_output,
-            Some(&subject_output),
-            ExecutionBackend::Cpu,
-        );
-
-        assert!(
-            matches!(result, Err(SemanticError::Inference(message)) if message.contains("test failure"))
-        );
-        assert_eq!(
-            classifier.calls.lock().as_slice(),
-            &[vec![PathBuf::from("cache/person-crop.jpg")]]
-        );
     }
 
     struct BlockingClassifier {
@@ -1356,6 +1340,58 @@ mod tests {
             if images.len() > self.max_batch_size {
                 return Err(SemanticError::Inference(format!(
                     "test batch too large: {}",
+                    images.len()
+                )));
+            }
+            Ok(images
+                .iter()
+                .map(|_| SemanticAnalysisOutput {
+                    predictions: Vec::new(),
+                    embedding: Vec::new(),
+                    raw_similarities: Vec::new(),
+                })
+                .collect())
+        }
+    }
+
+    struct CapacityAdaptiveClassifier {
+        calls: Mutex<Vec<(ExecutionBackend, Vec<PathBuf>)>>,
+        max_batch_size: usize,
+    }
+
+    impl SemanticClassifier for CapacityAdaptiveClassifier {
+        fn metadata(&self) -> ModelMetadata {
+            ModelMetadata {
+                name: "capacity-adaptive-test-model".into(),
+                version: "test-version".into(),
+                analysis_version: "test-analysis".into(),
+                license: Some("test".into()),
+                installed: true,
+                model_size_bytes: None,
+                model_sha256: None,
+                supported_backends: vec![ExecutionBackend::Cpu, ExecutionBackend::DirectMl],
+            }
+        }
+
+        fn status(&self) -> SemanticRuntimeStatus {
+            SemanticRuntimeStatus {
+                status: "ready".into(),
+                message: "test".into(),
+                model: self.metadata(),
+                topic_model: None,
+                selected_backend: Some(ExecutionBackend::DirectMl),
+            }
+        }
+
+        fn classify_batch(
+            &self,
+            images: &[PathBuf],
+            backend: ExecutionBackend,
+        ) -> Result<Vec<SemanticAnalysisOutput>, SemanticError> {
+            self.calls.lock().push((backend, images.to_vec()));
+            if images.len() > self.max_batch_size {
+                return Err(SemanticError::BatchCapacity(format!(
+                    "test GPU allocation failed for {} images",
                     images.len()
                 )));
             }
@@ -1711,11 +1747,23 @@ mod tests {
             paused.is_some(),
             "worker did not persist paused batch progress"
         );
-        assert!(
-            emitted_statuses
+        // Progress is persisted before it is emitted, so a visible `paused`
+        // row does not yet guarantee the matching event has been delivered.
+        let paused_emitted = (0..200).find_map(|_| {
+            if emitted_statuses
                 .lock()
                 .iter()
                 .any(|status| status == "paused")
+            {
+                Some(())
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+                None
+            }
+        });
+        assert!(
+            paused_emitted.is_some(),
+            "worker did not emit paused batch progress"
         );
 
         assert!(registry.resume(job_id));
@@ -1772,6 +1820,58 @@ mod tests {
                 .iter()
                 .flatten()
                 .all(|path| !path.to_string_lossy().contains("original"))
+        );
+    }
+
+    #[test]
+    fn gpu_capacity_failure_persists_smaller_limit_for_later_chunks() {
+        let candidates = adaptive_candidates(30);
+        let candidate_refs = candidates.iter().collect::<Vec<_>>();
+        let paths = candidates
+            .iter()
+            .map(|candidate| candidate.analysis_path.clone())
+            .collect::<Vec<_>>();
+        let classifier = CapacityAdaptiveClassifier {
+            calls: Mutex::new(Vec::new()),
+            max_batch_size: 6,
+        };
+        let mut effective_batch_size = 24;
+
+        let first = classify_batch_with_capacity_backoff(
+            &classifier,
+            &candidate_refs[..24],
+            &paths[..24],
+            ExecutionBackend::DirectMl,
+            &mut effective_batch_size,
+        );
+        assert!(first.iter().all(Result::is_ok));
+        assert_eq!(effective_batch_size, 6);
+
+        let next = classify_batch_with_capacity_backoff(
+            &classifier,
+            &candidate_refs[24..30],
+            &paths[24..30],
+            ExecutionBackend::DirectMl,
+            &mut effective_batch_size,
+        );
+        assert!(next.iter().all(Result::is_ok));
+        assert_eq!(effective_batch_size, 6);
+
+        let calls = classifier.calls.lock();
+        assert_eq!(calls[0].0, ExecutionBackend::DirectMl);
+        assert_eq!(
+            calls[0].1.len(),
+            24,
+            "the configured batch reaches inference first"
+        );
+        assert_eq!(calls[1].1.len(), 12);
+        assert!(calls.iter().skip(2).all(|(_, batch)| batch.len() <= 6));
+        assert_eq!(calls.last().map(|(_, batch)| batch.len()), Some(6));
+        assert!(
+            calls
+                .iter()
+                .flat_map(|(_, batch)| batch)
+                .all(|path| path.to_string_lossy().contains("grid-640-v1"))
         );
     }
 
@@ -1840,74 +1940,6 @@ mod tests {
             path.to_string_lossy().contains("grid-640-v1")
                 && !path.to_string_lossy().contains("original")
         }));
-    }
-
-    #[test]
-    fn portrait_crop_gate_uses_cpu_after_directml_fallback() {
-        let candidate = adaptive_candidates(1)
-            .into_iter()
-            .next()
-            .expect("one candidate");
-        let classifier = BackendSwitchingClassifier {
-            backend: Mutex::new(ExecutionBackend::DirectMl),
-            calls: Mutex::new(Vec::new()),
-        };
-        let batch_output = classify_batch_with_fallback(
-            &classifier,
-            &[&candidate],
-            std::slice::from_ref(&candidate.analysis_path),
-            ExecutionBackend::DirectMl,
-        );
-        assert!(batch_output.iter().all(Result::is_ok));
-
-        let mut topic_output = SemanticAnalysisOutput {
-            predictions: vec![crate::semantic::SemanticPrediction {
-                label_id: "photo_portrait".into(),
-                display_name: "人像".into(),
-                category_group: "scene".into(),
-                similarity: 0.8,
-                threshold: 0.5,
-                is_primary: true,
-            }],
-            embedding: Vec::new(),
-            raw_similarities: Vec::new(),
-        };
-        let crop_path = PathBuf::from("cache/person-crop.jpg");
-        let subject_output = SubjectAnalysisOutput {
-            predictions: vec![crate::subject::SubjectPrediction {
-                label_id: "single_person".into(),
-                display_name: "单人".into(),
-                category_group: "subject".into(),
-                similarity: 0.99,
-                threshold: 0.45,
-            }],
-            person_crops: vec![crate::subject::PersonCrop {
-                path: crop_path.clone(),
-                subject_score: 0.99,
-            }],
-        };
-
-        gate_portrait_topic(
-            &classifier,
-            &mut topic_output,
-            Some(&subject_output),
-            ExecutionBackend::DirectMl,
-        )
-        .expect("crop gate should run on the selected CPU backend");
-
-        let calls = classifier.calls.lock();
-        assert_eq!(
-            calls
-                .iter()
-                .map(|(backend, _)| *backend)
-                .collect::<Vec<_>>(),
-            vec![
-                ExecutionBackend::DirectMl,
-                ExecutionBackend::Cpu,
-                ExecutionBackend::Cpu
-            ]
-        );
-        assert_eq!(calls[2].1, vec![crop_path]);
     }
 
     #[test]

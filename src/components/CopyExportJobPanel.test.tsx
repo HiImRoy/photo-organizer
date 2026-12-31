@@ -43,12 +43,26 @@ const plan: OrganizationPlanSummaryV2 = {
   snapshotBlake3: "snapshot-1",
   createdAt: "2026-10-19T02:00:00Z",
   rules: {
-    version: "copy-export-rules-v1",
+    version: "copy-export-rules-v2",
     layout: "preserve_original",
     conflictPolicy: "block",
-    missingCaptureTimePolicy: "block",
+    missingCaptureTimePolicy: "filename_then_unknown_folder",
+    markUnknownTimeInFlat: true,
+    fileName: {
+      enabled: false,
+      segments: ["capture_date", "capture_time", "original_stem"],
+      dateFormat: "yyyy-MM-dd",
+      timeFormat: "HH-mm-ss",
+      separator: "_",
+      prefix: "",
+      suffix: "",
+      invalidCharPolicy: "block",
+    },
   },
   tree: { name: "整理结果", relativePath: "", fileCount: 3, byteCount: 4096, children: [] },
+  filenameTimeCount: 0,
+  modifiedTimeCount: 0,
+  unknownTimeCount: 0,
 };
 
 const preflight: CopyExportPreflight = {
@@ -304,9 +318,9 @@ describe("CopyExportJobPanel", () => {
       ?.querySelector("strong");
     expect(copiedBytes).toHaveTextContent(formatBytes(1024));
     expect(copiedBytes).not.toHaveTextContent(formatBytes(3584));
-    expect(screen.getByRole("heading", { name: "复制任务" }).parentElement).toHaveTextContent(
-      "已停止",
-    );
+    const taskHeading = screen.getByRole("heading", { name: "复制任务" });
+    expect(taskHeading).not.toHaveClass("sr-only");
+    expect(taskHeading.parentElement).toHaveTextContent("已停止");
   });
 
   it("restores a saved cancelled job and requires a fresh preview before resume", async () => {

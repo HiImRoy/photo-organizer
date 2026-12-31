@@ -366,6 +366,7 @@ fn source_query(library_id: i64, page_size: u32) -> AssetQuery {
         include_descendants: true,
         filter: AssetFilter::default(),
         sort: AssetSortField::FileName,
+        sort_color: None,
         direction: SortDirection::Asc,
         page: 1,
         page_size,

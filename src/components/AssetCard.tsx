@@ -1,9 +1,10 @@
 import { memo } from "react";
 
+import type { AssetCardContext } from "../assetCardContext";
 import { classificationValueLabel } from "../classificationLabels";
-import { formatPercent } from "../format";
 import { MANUAL_COLOR_LABEL_OPTIONS, type AssetListItem, type ManualColorLabel } from "../types";
 import { CheckIcon } from "./Icons";
+import { RatingBadge } from "./RatingBadge";
 import { RatingStars } from "./RatingStars";
 import { Thumbnail } from "./Thumbnail";
 import type { GridThumbnailProfile } from "./thumbnailSource";
@@ -16,6 +17,7 @@ type SelectionModifiers = {
 
 interface AssetCardProps {
   asset: AssetListItem;
+  context?: AssetCardContext | null;
   thumbnailProfile: GridThumbnailProfile;
   active: boolean;
   selected: boolean;
@@ -23,6 +25,7 @@ interface AssetCardProps {
   onToggleSelection: (asset: AssetListItem, modifiers?: SelectionModifiers) => void;
   onStartDrag?: (asset: AssetListItem, event: React.PointerEvent<HTMLButtonElement>) => void;
   onOpen?: (asset: AssetListItem) => void;
+  onAssetContextMenu?: (asset: AssetListItem, event: React.MouseEvent<HTMLElement>) => void;
   onUpdateRating: (assetId: number, rating: number) => void;
   onUpdateColorLabel: (assetId: number, colorLabel: ManualColorLabel | null) => void;
   favorite: boolean;
@@ -31,6 +34,7 @@ interface AssetCardProps {
 
 export const AssetCard = memo(function AssetCard({
   asset,
+  context = null,
   thumbnailProfile,
   active,
   selected,
@@ -38,11 +42,59 @@ export const AssetCard = memo(function AssetCard({
   onToggleSelection,
   onStartDrag,
   onOpen,
+  onAssetContextMenu,
   onUpdateRating,
   onUpdateColorLabel,
   favorite,
   onToggleFavorite,
 }: AssetCardProps) {
+  const primaryClassification = asset.classification.primaryCategory;
+  const tileLabelCandidates: Array<{ value: string | null; kind: "primary" | "tag" }> = [
+    { value: primaryClassification.manual, kind: "primary" },
+    ...asset.classification.auxiliaryTags.manualAdditions.map((value) => ({
+      value,
+      kind: "tag" as const,
+    })),
+    {
+      value:
+        primaryClassification.effective === "photo_other" && primaryClassification.source === "auto"
+          ? null
+          : primaryClassification.effective,
+      kind: "primary",
+    },
+    ...asset.classification.auxiliaryTags.effective.map((value) => ({
+      value,
+      kind: "tag" as const,
+    })),
+  ];
+  const tileLabels = tileLabelCandidates
+    .filter((candidate): candidate is { value: string; kind: "primary" | "tag" } =>
+      Boolean(candidate.value),
+    )
+    .map(({ value, kind }) => classificationValueLabel(value, kind))
+    .filter((label, index, labels) => labels.indexOf(label) === index)
+    .slice(0, 2);
+  const hasContext = context !== null;
+  const prominentColors = (asset.colorPalette?.prominentPalette ?? [])
+    .filter((candidate) => candidate.color.trim().length > 0)
+    .slice(0, 3)
+    .map((candidate, index) => ({
+      key: `prominent-${candidate.rank}-${index}`,
+      color: candidate.color,
+      category: candidate.category,
+    }));
+  const cardColors =
+    prominentColors.length > 0
+      ? prominentColors
+      : asset.dominantColor?.trim()
+        ? [
+            {
+              key: "dominant",
+              color: asset.dominantColor,
+              category: asset.dominantColorCategory ?? "主色",
+            },
+          ]
+        : [];
   const shellClassName = [
     "asset-card-shell",
     active ? "is-active" : "",
@@ -55,7 +107,11 @@ export const AssetCard = memo(function AssetCard({
     .filter(Boolean)
     .join(" ");
   return (
-    <div className={shellClassName} data-asset-id={asset.id}>
+    <div
+      className={shellClassName}
+      data-asset-id={asset.id}
+      onContextMenu={(event) => onAssetContextMenu?.(asset, event)}
+    >
       <button
         type="button"
         className={`asset-check${selected ? " is-selected" : ""}`}
@@ -69,6 +125,7 @@ export const AssetCard = memo(function AssetCard({
         }}
         aria-label={selected ? `取消选择 ${asset.fileName}` : `选择 ${asset.fileName}`}
         aria-pressed={selected}
+        title={selected ? "取消选择（空格）" : "选择（空格）"}
       >
         {selected ? <CheckIcon width="14" height="14" /> : null}
       </button>
@@ -106,6 +163,7 @@ export const AssetCard = memo(function AssetCard({
           aria-current={active ? "true" : undefined}
           aria-label={asset.fileName}
           title={asset.fileName}
+          aria-keyshortcuts="Space"
         >
           <div className="asset-image-wrap">
             <Thumbnail asset={asset} profile={thumbnailProfile} />
@@ -115,54 +173,45 @@ export const AssetCard = memo(function AssetCard({
             {asset.semanticStatus === "failed" ? (
               <span className="asset-alert">分析失败</span>
             ) : null}
+            <RatingBadge rating={asset.rating} className="asset-rating-badge" />
           </div>
           <div className="asset-card-body">
             <div className="asset-title-row">
               <span className="asset-title" title={asset.fileName}>
                 {asset.fileName}
               </span>
-              {asset.colorPalette?.prominentPalette.length ? (
-                <span className="asset-color-palette" aria-label="强调色">
-                  {asset.colorPalette.prominentPalette.slice(0, 3).map((candidate) => (
-                    <i
-                      className="color-swatch"
-                      key={`${candidate.rank}-${candidate.color}`}
-                      style={{ backgroundColor: candidate.color }}
-                      title={`强调色 ${candidate.color}`}
-                    />
-                  ))}
-                </span>
-              ) : asset.dominantColor ? (
-                <span
-                  className="color-swatch"
-                  style={{ backgroundColor: asset.dominantColor }}
-                  title={`主色 ${asset.dominantColor}`}
-                />
-              ) : null}
             </div>
-            <div className="asset-metrics">
-              <span>亮度 {formatPercent(asset.brightness)}</span>
-              <span>饱和度 {formatPercent(asset.saturation)}</span>
-            </div>
-            {asset.classification.primaryCategory.effective ||
-            asset.classification.auxiliaryTags.effective.length > 0 ? (
-              <div className="asset-labels">
-                {[
-                  asset.classification.primaryCategory.effective
-                    ? classificationValueLabel(
-                        asset.classification.primaryCategory.effective,
-                        "primary",
-                      )
-                    : null,
-                  ...asset.classification.auxiliaryTags.effective.map((value) =>
-                    classificationValueLabel(value, "tag"),
-                  ),
-                ]
-                  .filter((label): label is string => Boolean(label))
-                  .slice(0, 2)
-                  .map((label) => (
-                    <span key={label}>{label}</span>
-                  ))}
+            {hasContext || tileLabels.length > 0 || cardColors.length > 0 ? (
+              <div className="asset-secondary-row">
+                {hasContext ? (
+                  <span className="asset-context-value" title={context.title || undefined}>
+                    {context.text}
+                  </span>
+                ) : tileLabels.length > 0 ? (
+                  <div className="asset-labels">
+                    {tileLabels.map((label) => (
+                      <span key={label}>{label}</span>
+                    ))}
+                  </div>
+                ) : null}
+                {cardColors.length > 0 ? (
+                  <div className="asset-color-palette" role="group" aria-label="自动色盘">
+                    {cardColors.map(({ key, category, color }) => {
+                      const label = `${classificationValueLabel(category, "color")} ${color}`;
+                      return (
+                        <span
+                          key={key}
+                          className="color-swatch"
+                          role="img"
+                          aria-label={label}
+                          title={label}
+                          data-color-category={category}
+                          style={{ backgroundColor: color }}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </div>

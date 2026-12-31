@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -14,6 +15,7 @@ import {
   startCopyExport,
 } from "../api";
 import { formatBytes, formatDate } from "../format";
+import { userErrorText } from "../userError";
 import type {
   CopyExportJobItemView,
   CopyExportJobState,
@@ -32,9 +34,15 @@ interface CopyExportJobPanelProps {
   plan: OrganizationPlanSummaryV2 | null;
   planGeneration: number;
   jobIpcReady: boolean;
+  actionContainer?: HTMLElement | null;
 }
 
-export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyExportJobPanelProps) {
+export function CopyExportJobPanel({
+  plan,
+  planGeneration,
+  jobIpcReady,
+  actionContainer,
+}: CopyExportJobPanelProps) {
   const [recentJobs, setRecentJobs] = useState<RecentCopyExportJob[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
   const [job, setJob] = useState<CopyExportJobView | null>(null);
@@ -365,12 +373,43 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
       : preflight && preflight.operation !== "copy" && preflight.resourceId !== jobId
         ? null
         : preflight;
+  const operationActions = (
+    <div className="organization-actions copy-export-operation-actions" aria-label="复制任务操作">
+      <button
+        type="button"
+        className="primary-action copy-export-primary"
+        disabled={
+          !jobIpcReady ||
+          busy ||
+          activeJob ||
+          !plan ||
+          plan.status !== "ready" ||
+          plan.blockedCount > 0
+        }
+        onClick={() => {
+          if (plan) void prepare("copy", plan.planId);
+        }}
+      >
+        复制…
+      </button>
+      {jobCanCancel ? (
+        <button
+          type="button"
+          className="tool-button"
+          disabled={busy}
+          onClick={() => void requestCancel()}
+        >
+          请求停止
+        </button>
+      ) : null}
+    </div>
+  );
 
   return (
     <section className="organization-job-panel" aria-label="安全复制任务">
       <div className="organization-preview-heading copy-export-job-heading">
         <div className="copy-export-task-title">
-          <h2 className="sr-only">复制任务</h2>
+          <h2>复制任务</h2>
           {currentStatus ? <span role="status">{currentStatus}</span> : null}
         </div>
         <details className="copy-export-history-disclosure copy-export-job-history">
@@ -396,38 +435,7 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
             ))}
           </select>
         </details>
-        <div
-          className="organization-actions copy-export-operation-actions"
-          aria-label="复制任务操作"
-        >
-          <button
-            type="button"
-            className="primary-action copy-export-primary"
-            disabled={
-              !jobIpcReady ||
-              busy ||
-              activeJob ||
-              !plan ||
-              plan.status !== "ready" ||
-              plan.blockedCount > 0
-            }
-            onClick={() => {
-              if (plan) void prepare("copy", plan.planId);
-            }}
-          >
-            复制…
-          </button>
-          {jobCanCancel ? (
-            <button
-              type="button"
-              className="tool-button"
-              disabled={busy}
-              onClick={() => void requestCancel()}
-            >
-              请求停止
-            </button>
-          ) : null}
-        </div>
+        {actionContainer ? createPortal(operationActions, actionContainer) : operationActions}
       </div>
 
       {!jobIpcReady ? (
@@ -569,6 +577,14 @@ export function CopyExportJobPanel({ plan, planGeneration, jobIpcReady }: CopyEx
           >
             <div className="dialog-heading">
               <h2>{confirmationTitle(activePreflight.operation)}</h2>
+              <button
+                type="button"
+                className="dialog-close"
+                onClick={() => setPreflight(null)}
+                aria-label="关闭"
+              >
+                ×
+              </button>
             </div>
             {activePreflight.operation === "copy" && plan ? (
               <p>
@@ -701,7 +717,7 @@ function reconcileDecisionMessage(decision: CopyExportReconcileDecision) {
 }
 
 function messageFrom(reason: unknown) {
-  return reason instanceof Error ? reason.message : String(reason);
+  return userErrorText(reason);
 }
 
 function targetFolderName(path: string) {

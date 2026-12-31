@@ -7,21 +7,27 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, NaiveDateTime};
 
+use crate::copy_export_time::{ResolvedTime, UNKNOWN_FLAT_PREFIX, UNKNOWN_FOLDER, resolve_time};
 use crate::db::Repository;
-use crate::error::{AppError, AppResult};
+use crate::error::{AppError, AppResult, display_path};
 use crate::export_file_safety::{DurableFileIdentity, FileOperationService, ProtectedRoot};
 use crate::models::{
     CopyExportConflictPolicy, CopyExportLayout, CopyPlanIssue, CopyPlanItemStatus, CopyPlanStatus,
-    CreateOrganizationPlanV2Request, MissingCaptureTimePolicy, OrganizationPlanItemV2,
-    OrganizationPlanScopeV2, OrganizationPlanSummaryV2, OrganizationPlanV2, OrganizationTreeNode,
+    CopyTimeSource, CreateOrganizationPlanV2Request, MissingCaptureTimePolicy,
+    OrganizationPlanItemV2, OrganizationPlanScopeV2, OrganizationPlanSummaryV2, OrganizationPlanV2,
+    OrganizationTreeNode,
 };
 use crate::source_identity::{identity_key, is_same_or_descendant, paths_overlap};
 
 const ITEM_PAGE_SIZE: u32 = 120;
 const MAX_SEGMENT_UTF16_UNITS: usize = 255;
 const MAX_PATH_UTF16_UNITS: usize = 260;
+
+/// Rule versions this planner understands. Version 1 stays readable so saved
+/// plans keep working; version 2 adds layouts, time provenance and naming.
+const SUPPORTED_RULE_VERSIONS: &[&str] = &["copy-export-rules-v1", "copy-export-rules-v2"];
 
 pub fn build_plan_v2(
     repository: &Repository,
@@ -30,14 +36,28 @@ pub fn build_plan_v2(
     target_parent_identity: &DurableFileIdentity,
     protected_roots: &[ProtectedRoot],
 ) -> AppResult<OrganizationPlanV2> {
-    if request.rules.version != "copy-export-rules-v1" {
-        return Err(AppError::InvalidArgument(format!(
-            "unsupported copy export rules version: {}",
-            request.rules.version
-        )));
+    if !SUPPORTED_RULE_VERSIONS.contains(&request.rules.version.as_str()) {
+        return Err(AppError::user_facing(
+            "unsupported_rules_version",
+            "预览规则版本不受支持",
+            format!(
+                "这份预览使用规则版本 {}，当前应用只支持 {}。",
+                request.rules.version,
+                SUPPORTED_RULE_VERSIONS.join(" 和 "),
+            ),
+            "请重新生成预览；若它来自更旧的版本，请升级应用后再打开。",
+        ));
     }
     if !target_parent_path.is_absolute() || !target_parent_path.is_dir() {
         return Err(AppError::InvalidRoot(target_parent_path.to_path_buf()));
+    }
+    if let Err(detail) = crate::copy_export_naming::validate_rules(&request.rules.file_name) {
+        return Err(AppError::user_facing(
+            "invalid_file_name_rules",
+            "命名设置无法使用",
+            detail,
+            "请重新选择日期/时间格式、连接符或前缀后重试。",
+        ));
     }
 
     let mut scope = request.scope.clone();
@@ -93,7 +113,11 @@ pub fn build_plan_v2(
             None,
             Some(path_to_string(&root.path)),
             Some(target_root_text.clone()),
-            "目标文件夹与当前 Source 或应用数据目录重叠。",
+            &format!(
+                "目标位置 {} 位于 {} 之内或与之相同；请选择受保护目录之外的位置。",
+                display_path(&target_root),
+                display_path(&root.path),
+            ),
         ));
     }
 
@@ -215,64 +239,65 @@ pub fn build_plan_v2(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let source_namespace = if source_root_count > 1 {
-            let namespace = source_root_path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "Source".into());
-            Some(format!("{namespace} ({})", source.asset.library_id))
+        let source_directory = parent_relative(&source_relative_path);
+        let always_namespace = request.rules.layout == CopyExportLayout::LibraryFolder;
+        let source_namespace = if always_namespace || source_root_count > 1 {
+            Some(library_folder_name(
+                &source_root_path,
+                source.asset.library_id,
+            ))
         } else {
             None
         };
-
-        let relative = match request.rules.layout {
-            CopyExportLayout::PreserveOriginal => {
-                join_namespace(source_namespace.as_deref(), &source_relative_path)
-            }
-            CopyExportLayout::CaptureYearMonth => {
-                match capture_year_month(source.asset.capture_time.as_deref()) {
-                    Some((year, month)) => join_namespace(
-                        source_namespace.as_deref(),
-                        &format!("{year:04}/{month:02}/{basename}"),
-                    ),
-                    None => match request.rules.missing_capture_time_policy {
-                        MissingCaptureTimePolicy::Block => {
-                            issues.push(issue(
-                                "capture_time_missing",
-                                Some(source.asset.id),
-                                Some(source.asset.absolute_path.clone()),
-                                None,
-                                "拍摄时间缺失，无法按年月组织。",
-                            ));
-                            status = CopyPlanItemStatus::Blocked;
-                            join_namespace(source_namespace.as_deref(), &source_relative_path)
-                        }
-                        MissingCaptureTimePolicy::Skip => {
-                            issues.push(issue(
-                                "capture_time_missing_skipped",
-                                Some(source.asset.id),
-                                Some(source.asset.absolute_path.clone()),
-                                None,
-                                "拍摄时间缺失，按规则跳过此文件。",
-                            ));
-                            status = CopyPlanItemStatus::Skipped;
-                            join_namespace(
-                                source_namespace.as_deref(),
-                                &format!("Unknown/{basename}"),
-                            )
-                        }
-                        MissingCaptureTimePolicy::UnknownFolder => join_namespace(
-                            source_namespace.as_deref(),
-                            &format!("Unknown/{basename}"),
-                        ),
-                        MissingCaptureTimePolicy::PreserveOriginalFolders => {
-                            join_namespace(source_namespace.as_deref(), &source_relative_path)
-                        }
-                    },
-                }
+        let resolved = resolve_time(
+            source.asset.capture_time.as_deref(),
+            &basename,
+            source.asset.modified_at,
+            request.rules.missing_capture_time_policy,
+        );
+        let ordinal = index as u32 + 1;
+        let rendered = crate::copy_export_naming::render_file_name(
+            &request.rules.file_name,
+            &source.asset,
+            ordinal,
+            &resolved,
+        );
+        let effective_basename = match rendered {
+            Ok(name) => name.file_name,
+            Err(error) => {
+                issues.push(issue(
+                    "invalid_file_name",
+                    Some(source.asset.id),
+                    Some(source.asset.absolute_path.clone()),
+                    None,
+                    &error.user_detail(),
+                ));
+                status = CopyPlanItemStatus::Blocked;
+                basename.clone()
             }
         };
+        let decision = decide_layout(
+            &request.rules,
+            &resolved,
+            &source_directory,
+            &effective_basename,
+        );
+        if let Some((code, detail)) = decision.issue {
+            issues.push(issue(
+                code,
+                Some(source.asset.id),
+                Some(source.asset.absolute_path.clone()),
+                None,
+                detail,
+            ));
+        }
+        if let Some(next) = decision.status {
+            status = next;
+        }
+        let relative = join_namespace(
+            source_namespace.as_deref(),
+            &join_directory(&decision.directory, &decision.file_name),
+        );
 
         for global_issue in &global_issues {
             issues.push(global_issue.clone());
@@ -308,6 +333,10 @@ pub fn build_plan_v2(
         } else {
             path_to_string(&target_root.join(&target_relative_path))
         };
+        let final_file_name = Path::new(&target_relative_path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| decision.file_name.clone());
         let source_size = source.asset.file_size.max(0) as u64;
         items.push(OrganizationPlanItemV2 {
             ordinal: index as u32,
@@ -331,6 +360,22 @@ pub fn build_plan_v2(
             target_path,
             status,
             issues,
+            time_source: resolved.source,
+            effective_time: resolved.text(),
+            target_file_name: final_file_name,
+            camera_model: source
+                .asset
+                .camera_model
+                .clone()
+                .or_else(|| source.asset.camera_make.clone()),
+            lens_model: source.asset.lens_model.clone(),
+            rating: source.asset.rating,
+            category: source
+                .asset
+                .classification
+                .primary_category
+                .effective
+                .clone(),
         });
     }
 
@@ -402,6 +447,9 @@ pub fn build_plan_v2(
         created_at,
         rules: request.rules.clone(),
         tree,
+        filename_time_count: count_time_source(&items, CopyTimeSource::Filename),
+        modified_time_count: count_time_source(&items, CopyTimeSource::Modified),
+        unknown_time_count: count_time_source(&items, CopyTimeSource::Unknown),
     };
     let item_total = items.len() as u64;
     Ok(OrganizationPlanV2 {
@@ -411,6 +459,111 @@ pub fn build_plan_v2(
         item_page: 1,
         item_page_size: ITEM_PAGE_SIZE,
     })
+}
+
+/// Outcome of mapping one source file onto the target folder tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LayoutDecision {
+    directory: String,
+    file_name: String,
+    status: Option<CopyPlanItemStatus>,
+    issue: Option<(&'static str, &'static str)>,
+}
+
+fn decide_layout(
+    rules: &crate::models::CopyExportRules,
+    resolved: &ResolvedTime,
+    source_directory: &str,
+    basename: &str,
+) -> LayoutDecision {
+    let mut decision = LayoutDecision {
+        directory: source_directory.to_string(),
+        file_name: basename.to_string(),
+        status: None,
+        issue: None,
+    };
+    match rules.layout {
+        CopyExportLayout::PreserveOriginal | CopyExportLayout::LibraryFolder => {}
+        CopyExportLayout::Flat => {
+            decision.directory = String::new();
+            if !resolved.is_known() && rules.mark_unknown_time_in_flat {
+                decision.file_name = format!("{UNKNOWN_FLAT_PREFIX}{basename}");
+            }
+        }
+        CopyExportLayout::CaptureYear
+        | CopyExportLayout::CaptureYearMonth
+        | CopyExportLayout::CaptureYearMonthDay => match resolved.naive {
+            Some(time) => decision.directory = date_directory(rules.layout, time),
+            None => match rules.missing_capture_time_policy {
+                MissingCaptureTimePolicy::Block => {
+                    decision.issue = Some((
+                        "capture_time_missing",
+                        "拍摄时间缺失，无法按日期组织；请改用“用文件名时间”或“放入未知日期”。",
+                    ));
+                    decision.status = Some(CopyPlanItemStatus::Blocked);
+                }
+                MissingCaptureTimePolicy::Skip => {
+                    decision.issue = Some((
+                        "capture_time_missing_skipped",
+                        "拍摄时间缺失，按规则跳过此文件。",
+                    ));
+                    decision.status = Some(CopyPlanItemStatus::Skipped);
+                    decision.directory = UNKNOWN_FOLDER.to_string();
+                }
+                MissingCaptureTimePolicy::PreserveOriginalFolders
+                | MissingCaptureTimePolicy::FilenameThenPreserveOriginalFolders => {}
+                MissingCaptureTimePolicy::UnknownFolder
+                | MissingCaptureTimePolicy::FilenameThenUnknownFolder
+                | MissingCaptureTimePolicy::ModifiedTime => {
+                    decision.directory = UNKNOWN_FOLDER.to_string();
+                }
+            },
+        },
+    }
+    decision
+}
+
+fn count_time_source(items: &[OrganizationPlanItemV2], source: CopyTimeSource) -> u64 {
+    items
+        .iter()
+        .filter(|item| item.time_source == source)
+        .count() as u64
+}
+
+/// Directory part of a `/`-separated relative path, without the file name.
+fn parent_relative(relative: &str) -> String {
+    relative
+        .rsplit_once('/')
+        .map(|(parent, _)| parent.to_string())
+        .unwrap_or_default()
+}
+
+fn library_folder_name(source_root_path: &Path, library_id: i64) -> String {
+    let namespace = source_root_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "Source".into());
+    format!("{namespace} ({library_id})")
+}
+
+fn date_directory(layout: CopyExportLayout, time: NaiveDateTime) -> String {
+    match layout {
+        CopyExportLayout::CaptureYear => format!("{:04}", time.year()),
+        CopyExportLayout::CaptureYearMonth => format!("{:04}/{:02}", time.year(), time.month()),
+        CopyExportLayout::CaptureYearMonthDay => {
+            format!("{:04}/{:02}/{:02}", time.year(), time.month(), time.day())
+        }
+        _ => String::new(),
+    }
+}
+
+fn join_directory(directory: &str, file_name: &str) -> String {
+    if directory.is_empty() {
+        file_name.to_string()
+    } else {
+        format!("{directory}/{file_name}")
+    }
 }
 
 fn resolve_collisions(
@@ -560,25 +713,6 @@ fn plan_snapshot_hash(
         .to_string())
 }
 
-fn capture_year_month(value: Option<&str>) -> Option<(i32, u32)> {
-    let value = value?;
-    let date_text = value.split(['T', ' ']).next().unwrap_or(value);
-    if let Ok(date) = NaiveDate::parse_from_str(date_text, "%Y-%m-%d") {
-        return Some((date.year(), date.month()));
-    }
-    if let Ok(date) = NaiveDate::parse_from_str(date_text, "%Y:%m:%d") {
-        return Some((date.year(), date.month()));
-    }
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|date| (date.year(), date.month()))
-        .or_else(|| {
-            NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
-                .ok()
-                .map(|date| (date.year(), date.month()))
-        })
-}
-
 fn modified_time_unix_millis(modified: u64) -> Option<i64> {
     #[cfg(windows)]
     {
@@ -716,7 +850,31 @@ fn issue(
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_owner_relative;
+    use super::*;
+    use crate::copy_export_time::ResolvedTime;
+    use crate::models::{CopyExportRules, CopyTimeSource};
+
+    fn known(text: &str) -> ResolvedTime {
+        ResolvedTime {
+            naive: Some(chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S").unwrap()),
+            source: CopyTimeSource::Exif,
+        }
+    }
+
+    fn unknown() -> ResolvedTime {
+        ResolvedTime {
+            naive: None,
+            source: CopyTimeSource::Unknown,
+        }
+    }
+
+    fn rules(layout: CopyExportLayout, policy: MissingCaptureTimePolicy) -> CopyExportRules {
+        CopyExportRules {
+            layout,
+            missing_capture_time_policy: policy,
+            ..CopyExportRules::default()
+        }
+    }
 
     #[test]
     fn owner_relative_paths_normalize_separators_without_permitting_traversal() {
@@ -729,5 +887,168 @@ mod tests {
         assert_eq!(normalize_owner_relative(r"C:\outside.jpg"), None);
         assert_eq!(normalize_owner_relative(r"\rooted.jpg"), None);
         assert_eq!(normalize_owner_relative("folder//photo.jpg"), None);
+    }
+
+    #[test]
+    fn date_layouts_build_year_month_and_day_folders() {
+        let time = known("2024-05-01T14:32:08");
+        let policy = MissingCaptureTimePolicy::FilenameThenUnknownFolder;
+        assert_eq!(
+            decide_layout(
+                &rules(CopyExportLayout::CaptureYear, policy),
+                &time,
+                "trip/day1",
+                "IMG_001.jpg"
+            )
+            .directory,
+            "2024"
+        );
+        assert_eq!(
+            decide_layout(
+                &rules(CopyExportLayout::CaptureYearMonth, policy),
+                &time,
+                "trip/day1",
+                "IMG_001.jpg"
+            )
+            .directory,
+            "2024/05"
+        );
+        assert_eq!(
+            decide_layout(
+                &rules(CopyExportLayout::CaptureYearMonthDay, policy),
+                &time,
+                "trip/day1",
+                "IMG_001.jpg"
+            )
+            .directory,
+            "2024/05/01"
+        );
+    }
+
+    #[test]
+    fn flat_layout_drops_folders_and_marks_unknown_time() {
+        let known_decision = decide_layout(
+            &rules(
+                CopyExportLayout::Flat,
+                MissingCaptureTimePolicy::FilenameThenUnknownFolder,
+            ),
+            &known("2024-05-01T14:32:08"),
+            "trip/day1",
+            "IMG_001.jpg",
+        );
+        assert_eq!(known_decision.directory, "");
+        assert_eq!(known_decision.file_name, "IMG_001.jpg");
+
+        let unknown_decision = decide_layout(
+            &rules(
+                CopyExportLayout::Flat,
+                MissingCaptureTimePolicy::FilenameThenUnknownFolder,
+            ),
+            &unknown(),
+            "trip/day1",
+            "mmexport1769269415044.jpg",
+        );
+        assert_eq!(unknown_decision.directory, "");
+        assert_eq!(
+            unknown_decision.file_name,
+            "未知时间_mmexport1769269415044.jpg"
+        );
+
+        let unmarked = decide_layout(
+            &CopyExportRules {
+                layout: CopyExportLayout::Flat,
+                mark_unknown_time_in_flat: false,
+                ..CopyExportRules::default()
+            },
+            &unknown(),
+            "trip/day1",
+            "mmexport1769269415044.jpg",
+        );
+        assert_eq!(unmarked.file_name, "mmexport1769269415044.jpg");
+    }
+
+    #[test]
+    fn missing_time_policies_map_to_folders_or_statuses() {
+        let unknown_folder = decide_layout(
+            &rules(
+                CopyExportLayout::CaptureYearMonth,
+                MissingCaptureTimePolicy::FilenameThenUnknownFolder,
+            ),
+            &unknown(),
+            "trip/day1",
+            "IMG_001.jpg",
+        );
+        assert_eq!(unknown_folder.directory, UNKNOWN_FOLDER);
+        assert_eq!(unknown_folder.status, None);
+
+        let preserved = decide_layout(
+            &rules(
+                CopyExportLayout::CaptureYearMonth,
+                MissingCaptureTimePolicy::FilenameThenPreserveOriginalFolders,
+            ),
+            &unknown(),
+            "trip/day1",
+            "IMG_001.jpg",
+        );
+        assert_eq!(preserved.directory, "trip/day1");
+        assert_eq!(preserved.status, None);
+
+        let blocked = decide_layout(
+            &rules(
+                CopyExportLayout::CaptureYearMonth,
+                MissingCaptureTimePolicy::Block,
+            ),
+            &unknown(),
+            "trip/day1",
+            "IMG_001.jpg",
+        );
+        assert_eq!(blocked.status, Some(CopyPlanItemStatus::Blocked));
+        assert_eq!(
+            blocked.issue.map(|(code, _)| code),
+            Some("capture_time_missing")
+        );
+
+        let skipped = decide_layout(
+            &rules(
+                CopyExportLayout::CaptureYearMonth,
+                MissingCaptureTimePolicy::Skip,
+            ),
+            &unknown(),
+            "trip/day1",
+            "IMG_001.jpg",
+        );
+        assert_eq!(skipped.status, Some(CopyPlanItemStatus::Skipped));
+    }
+
+    #[test]
+    fn preserve_and_library_layouts_keep_original_folders() {
+        for layout in [
+            CopyExportLayout::PreserveOriginal,
+            CopyExportLayout::LibraryFolder,
+        ] {
+            let decision = decide_layout(
+                &rules(layout, MissingCaptureTimePolicy::Block),
+                &unknown(),
+                "trip/day1",
+                "IMG_001.jpg",
+            );
+            assert_eq!(decision.directory, "trip/day1");
+            assert_eq!(decision.status, None);
+        }
+    }
+
+    #[test]
+    fn parent_and_directory_helpers_join_segments_once() {
+        assert_eq!(parent_relative("trip/day1/IMG_001.jpg"), "trip/day1");
+        assert_eq!(parent_relative("IMG_001.jpg"), "");
+        assert_eq!(join_directory("", "IMG_001.jpg"), "IMG_001.jpg");
+        assert_eq!(
+            join_directory("2024/05", "IMG_001.jpg"),
+            "2024/05/IMG_001.jpg"
+        );
+        assert_eq!(
+            join_namespace(Some("照片 (36)"), "2024/05/IMG_001.jpg"),
+            "照片 (36)/2024/05/IMG_001.jpg"
+        );
     }
 }

@@ -1,11 +1,81 @@
 export type SortField =
-  "file_name" | "capture_time" | "modified_time" | "brightness" | "saturation";
+  | "file_name"
+  | "capture_time"
+  | "modified_time"
+  | "focal_length"
+  | "aperture"
+  | "iso"
+  | "saturation"
+  | "contrast"
+  | "brightness"
+  | "rating"
+  | "color_saturation"
+  | "color_area";
+
+export const SORT_COLOR_CATEGORIES = [
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "cyan",
+  "blue",
+  "purple",
+] as const;
+
+export type SortColor = (typeof SORT_COLOR_CATEGORIES)[number];
+
+export function isSortColor(value: unknown): value is SortColor {
+  return typeof value === "string" && SORT_COLOR_CATEGORIES.includes(value as SortColor);
+}
 
 export type SortDirection = "asc" | "desc";
 export type SemanticMatchMode = "any" | "all";
 export type ViewMode = "grid" | "single";
 export type ClassificationSource = "none" | "auto" | "manual" | "mixed";
 export type ManualColorLabel = "red" | "yellow" | "green" | "blue" | "purple";
+
+export const CAPTURE_METADATA_FIELDS = [
+  "camera",
+  "lens",
+  "focalLength",
+  "shutter",
+  "aperture",
+  "iso",
+] as const;
+
+export type CaptureMetadataField = (typeof CAPTURE_METADATA_FIELDS)[number];
+
+export interface CaptureMetadataFilter {
+  camera: string[];
+  lens: string[];
+  focalLength: string[];
+  shutter: string[];
+  aperture: string[];
+  iso: string[];
+}
+
+export interface CaptureMetadataOption {
+  value: string;
+  label: string;
+  assetCount: number;
+}
+
+export function emptyCaptureMetadataFilter(): CaptureMetadataFilter {
+  return { camera: [], lens: [], focalLength: [], shutter: [], aperture: [], iso: [] };
+}
+
+export function normalizeCaptureMetadataFilter(
+  filter?: Partial<CaptureMetadataFilter> | null,
+): CaptureMetadataFilter {
+  return {
+    camera: [...new Set(filter?.camera ?? [])],
+    lens: [...new Set(filter?.lens ?? [])],
+    focalLength: [...new Set(filter?.focalLength ?? [])],
+    shutter: [...new Set(filter?.shutter ?? [])],
+    aperture: [...new Set(filter?.aperture ?? [])],
+    iso: [...new Set(filter?.iso ?? [])],
+  };
+}
 
 export const MANUAL_COLOR_LABEL_OPTIONS: ReadonlyArray<{
   id: ManualColorLabel;
@@ -95,6 +165,11 @@ export interface LibrarySummary {
   presentCount: number;
   missingCount: number;
   semanticPendingCount: number;
+}
+
+export interface LibraryRelinkProgress {
+  verified: number;
+  total: number;
 }
 
 export interface SemanticLabelResult {
@@ -210,6 +285,7 @@ export interface AssetQueryV1 {
   libraryId: number | null;
   filter: AssetFilter;
   sort: SortField;
+  sortColor?: SortColor;
   direction: SortDirection;
   page: number;
   pageSize: number;
@@ -228,6 +304,7 @@ export interface AssetQuery {
   includeDescendants: boolean;
   filter: AssetFilter;
   sort: SortField;
+  sortColor?: SortColor;
   direction: SortDirection;
   page: number;
   pageSize: number;
@@ -258,12 +335,23 @@ export interface AssetFilter {
   search: string | null;
   primaryCategories: string[];
   auxiliaryTags: string[];
+  excludedAuxiliaryTags?: string[];
   semanticMatch: SemanticMatchMode;
   toneLabels: string[];
   colorCategories: string[];
   saturationLevels: string[];
   ratings: number[];
+  ratingComparison?: "gte" | "eq" | "lte";
   colorLabels: ManualColorLabel[];
+  unlabeledOnly?: boolean;
+  excludedCollectionId?: number | null;
+  orientations?: Array<"landscape" | "portrait" | "square">;
+  aspectRatios?: string[];
+  formats?: Array<"jpg" | "png" | "webp">;
+  minLongEdge?: number | null;
+  maxLongEdge?: number | null;
+  capturedTimeFrom?: string | null;
+  capturedTimeTo?: string | null;
   colorHueCenter: number | null;
   colorHueWidth: number | null;
   /** Strictness mapped to a 4%–32% whole-image target-hue area threshold. */
@@ -274,6 +362,8 @@ export interface AssetFilter {
   saturationMax: number | null;
   capturedFrom: string | null;
   capturedTo: string | null;
+  /** Canonical metadata values; each field is OR and fields combine with AND. */
+  captureMetadata?: CaptureMetadataFilter;
   analysisStatus: "not_analyzed" | "failed" | "completed" | null;
   /** V1 compatibility field; AssetQuery v2 expresses this as root=favorites. */
   favoriteOnly: boolean;
@@ -285,12 +375,23 @@ export const emptyAssetFilter: AssetFilter = {
   search: null,
   primaryCategories: [],
   auxiliaryTags: [],
+  excludedAuxiliaryTags: [],
   semanticMatch: "any",
   toneLabels: [],
   colorCategories: [],
   saturationLevels: [],
   ratings: [],
+  ratingComparison: "gte",
   colorLabels: [],
+  unlabeledOnly: false,
+  excludedCollectionId: null,
+  orientations: [],
+  aspectRatios: [],
+  formats: [],
+  minLongEdge: null,
+  maxLongEdge: null,
+  capturedTimeFrom: null,
+  capturedTimeTo: null,
   colorHueCenter: null,
   colorHueWidth: null,
   colorHueStrictness: 0.5,
@@ -300,6 +401,7 @@ export const emptyAssetFilter: AssetFilter = {
   saturationMax: null,
   capturedFrom: null,
   capturedTo: null,
+  captureMetadata: emptyCaptureMetadataFilter(),
   analysisStatus: null,
   favoriteOnly: false,
   collectionId: null,
@@ -387,6 +489,12 @@ export interface GpuAdapterInfo {
   isDiscreteCandidate: boolean;
 }
 
+export interface GpuAdapterMemory {
+  budgetBytes: number;
+  currentUsageBytes: number;
+  availableBytes: number;
+}
+
 export interface GpuCapabilities {
   status: string;
   message: string;
@@ -396,6 +504,10 @@ export interface GpuCapabilities {
   directml: GpuProviderStatus;
   /** Conservative DirectML batch ceiling derived from the selected adapter's dedicated VRAM. */
   recommendedAnalysisBatchSize: number;
+  /** Highest batch the live video-memory budget can still afford; 0 when unqueried. */
+  highCapacityBatchCeiling: number;
+  /** Live local video memory of the selected adapter at detection time. */
+  adapterMemory: GpuAdapterMemory | null;
 }
 
 export interface SemanticRuntimeStatus {
@@ -435,6 +547,10 @@ export interface SemanticProgress {
   currentAssetId: number | null;
   currentPath: string | null;
   executionBackend: string | null;
+  /** Configured and currently effective batch ceilings, excluding the final partial batch. */
+  requestedBatchSize?: number | null;
+  actualBatchSize?: number | null;
+  batchReductionReason?: string | null;
   modelName: string;
   modelVersion: string;
   error: string | null;
@@ -534,16 +650,68 @@ export interface OrganizationPlan {
   tree: OrganizationTreeNode;
 }
 
-export type CopyExportLayout = "preserve_original" | "capture_year_month";
+export type CopyExportLayout =
+  | "preserve_original"
+  | "capture_year"
+  | "capture_year_month"
+  | "capture_year_month_day"
+  | "flat"
+  | "library_folder";
 export type CopyExportConflictPolicy = "block" | "skip" | "sequence" | "short_hash";
 export type MissingCaptureTimePolicy =
-  "block" | "preserve_original_folders" | "unknown_folder" | "skip";
+  | "filename_then_unknown_folder"
+  | "filename_then_preserve_original_folders"
+  | "unknown_folder"
+  | "preserve_original_folders"
+  | "modified_time"
+  | "skip"
+  | "block";
+export type CopyTimeSource = "exif" | "filename" | "modified" | "unknown";
+
+export type CopyExportNameSegment =
+  | "capture_date"
+  | "capture_time"
+  | "camera"
+  | "lens"
+  | "original_stem"
+  | "sequence"
+  | "rating"
+  | "category";
+
+export type CopyExportInvalidCharPolicy = "block" | "replace";
+
+export interface CopyExportFileNameRules {
+  enabled: boolean;
+  segments: CopyExportNameSegment[];
+  dateFormat: string;
+  timeFormat: string;
+  separator: string;
+  prefix: string;
+  suffix: string;
+  invalidCharPolicy: CopyExportInvalidCharPolicy;
+}
+
+export interface CopyExportNamePreset {
+  id: string;
+  name: string;
+  fileName: CopyExportFileNameRules;
+}
+
+export interface CopyExportNamePreview {
+  sourceName: string;
+  targetName: string;
+  timeSource: CopyTimeSource;
+  effectiveTime: string | null;
+  problem: string | null;
+}
 
 export interface CopyExportRules {
   version: string;
   layout: CopyExportLayout;
   conflictPolicy: CopyExportConflictPolicy;
   missingCaptureTimePolicy: MissingCaptureTimePolicy;
+  markUnknownTimeInFlat: boolean;
+  fileName: CopyExportFileNameRules;
 }
 
 export type OrganizationPlanScopeV2 =
@@ -592,6 +760,13 @@ export interface OrganizationPlanItemV2 {
   targetPath: string;
   status: CopyPlanItemStatus;
   issues: CopyPlanIssue[];
+  timeSource: CopyTimeSource;
+  effectiveTime: string | null;
+  targetFileName: string;
+  cameraModel: string | null;
+  lensModel: string | null;
+  rating: number | null;
+  category: string | null;
 }
 
 export interface OrganizationPlanSummaryV2 {
@@ -610,6 +785,9 @@ export interface OrganizationPlanSummaryV2 {
   createdAt: string;
   rules: CopyExportRules;
   tree: OrganizationTreeNode;
+  filenameTimeCount: number;
+  modifiedTimeCount: number;
+  unknownTimeCount: number;
 }
 
 export interface OrganizationPlanV2 {

@@ -47,12 +47,12 @@ impl AppPaths {
             .is_file()
             || packaged_root
                 .join("models")
-                .join("siglip2-base-patch16-224")
-                .join(crate::semantic::SIGLIP2_MODEL_FILE)
+                .join(crate::semantic::SIGLIP2_SO400M14_384_RESOURCE_DIR)
+                .join(crate::semantic::SIGLIP2_SO400M14_384_VISION_FILE)
                 .is_file()
             || packaged_root
                 .join("models")
-                .join("subject-picodet")
+                .join("subject-yolo11l")
                 .join(crate::subject::MODEL_FILE)
                 .is_file()
         {
@@ -72,10 +72,12 @@ impl AppPaths {
             preview_dir,
             log_dir,
             semantic_model_dir: resource_root.join("models").join("places365-resnet18"),
+            // Anchor for topic-profile resolution: the shipped SO400M profile
+            // lives in a sibling directory of this legacy Base path.
             siglip2_model_dir: resource_root
                 .join("models")
                 .join("siglip2-base-patch16-224"),
-            subject_model_dir: resource_root.join("models").join("subject-picodet"),
+            subject_model_dir: resource_root.join("models").join("subject-yolo11l"),
             face_model_dir: resource_root.join("models").join("subject-yunet"),
             onnx_runtime_path: resource_root.join("runtime").join("onnxruntime.dll"),
         })

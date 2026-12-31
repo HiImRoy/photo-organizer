@@ -1,0 +1,37 @@
+.photo-app .manual-mark-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.photo-app .manual-rating-comparison {
+  height: var(--control-height-compact);
+  padding-inline: 6px;
+  color: var(--text);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  font-size: 12px;
+}
+
+.photo-app .manual-unrated-filter,
+.photo-app .manual-unlabeled-filter {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.photo-app .manual-unrated-filter[aria-pressed="true"],
+.photo-app .manual-unlabeled-filter[aria-pressed="true"] {
+  color: var(--text-high);
+  background: var(--control-state-selected) !important;
+}
+
+@container photo-center (max-width: 980px) {
+  .photo-app .content-toolbar .manual-mark-filter-bar {
+    max-width: 100%;
+    justify-content: flex-start;
+    padding-inline: 0;
+  }
+}

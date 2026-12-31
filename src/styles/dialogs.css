@@ -1,0 +1,382 @@
+/*
+ * Unified modal shell.
+ *
+ * The app grew four independent dialog shells (.import-library-dialog,
+ * .collection-action-dialog, .settings-dialog and the copy preflight dialog
+ * reusing .import-library-dialog). They disagreed on width, padding, radius,
+ * surface, shadow, whether a close control exists and how the footer buttons
+ * are drawn. This layer is imported after styles.css and gives every modal one
+ * surface, one header, one close control and one footer button geometry.
+ *
+ * Interaction, focus trapping and information architecture are untouched; only
+ * the visual contract is unified.
+ */
+
+/* Foreground colours for filled actions. The accent and error surfaces invert
+   between the two themes, so a fixed white or a fixed dark foreground is wrong
+   in one of them. */
+.photo-app {
+  --on-accent: #182126;
+  --on-danger: #2a1212;
+}
+
+.photo-app.theme-light {
+  --on-accent: #ffffff;
+  --on-danger: #ffffff;
+}
+
+/* ---------------------------------------------------------------- backdrop */
+
+.photo-app .modal-backdrop {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(8, 10, 12, 0.6);
+  backdrop-filter: blur(4px);
+}
+
+/* ------------------------------------------------------------------- shell */
+
+/* Shared surface for every modal, including the workspace-style settings
+   dialog, which keeps its own size, padding and internal layout. */
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog, .settings-dialog) {
+  color: var(--text-normal);
+  border: 1px solid var(--line-visible);
+  border-radius: 12px;
+  background: var(--panel-raised);
+  box-shadow: var(--neu-shadow-float);
+}
+
+/* Compact dialogs share one width, padding and scroll behaviour. */
+.photo-app .modal-backdrop :is(.import-library-dialog, .collection-action-dialog) {
+  display: flex;
+  flex-direction: column;
+  width: min(440px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  padding: 20px 22px;
+  overflow: auto;
+}
+
+/* ------------------------------------------------------------------ header */
+
+.photo-app .modal-backdrop :is(.import-library-dialog, .collection-action-dialog) .dialog-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-heading
+  h2 {
+  margin: 0;
+  color: var(--text-high);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+
+/* One close control for every modal: same height as the footer buttons so the
+   header and footer share a single control geometry. */
+.photo-app .modal-backdrop .dialog-close {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: var(--control-height-compact);
+  min-width: var(--control-height-compact);
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  padding: 0;
+  color: var(--text-muted);
+  border: 0;
+  border-radius: var(--control-radius);
+  background: transparent;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.photo-app .modal-backdrop .dialog-close:hover:not(:disabled) {
+  color: var(--text-high);
+  background: var(--panel-inset);
+}
+
+.photo-app .modal-backdrop .dialog-close:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* -------------------------------------------------------------------- body */
+
+/* Bare paragraphs are the copy of the copy preflight dialog. */
+.photo-app .modal-backdrop :is(.import-library-dialog, .collection-action-dialog) > p {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.photo-app .modal-backdrop .dialog-path {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  color: var(--text-secondary);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.photo-app .modal-backdrop .reanalyze-library-dialog-copy {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.photo-app .modal-backdrop .collection-dialog-count {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* --------------------------------------------------------- import options */
+
+.photo-app .modal-backdrop .import-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 11px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  cursor: pointer;
+}
+
+.photo-app .modal-backdrop .import-option input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.photo-app .modal-backdrop .import-option strong {
+  color: var(--text-normal);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.photo-app .modal-backdrop .import-option.is-disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* ----------------------------------------------------- collection controls */
+
+.photo-app .modal-backdrop .collection-choice-list,
+.photo-app .modal-backdrop .collection-delete-options {
+  display: grid;
+  gap: 6px;
+}
+
+.photo-app .modal-backdrop .collection-choice-list {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.photo-app .modal-backdrop .collection-choice,
+.photo-app .modal-backdrop .collection-delete-options label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 36px;
+  gap: 9px;
+  padding: 0 11px;
+  color: var(--text-normal);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.photo-app .modal-backdrop .collection-choice small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.photo-app .modal-backdrop .collection-delete-options > strong {
+  margin-bottom: 2px;
+  color: var(--text-high);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.photo-app .modal-backdrop .collection-delete-options > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.photo-app .modal-backdrop .collection-dialog-field {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.photo-app .modal-backdrop .collection-dialog-field > span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.photo-app .modal-backdrop .collection-dialog-field input,
+.photo-app .modal-backdrop .collection-dialog-field select {
+  min-height: var(--control-height-compact);
+  padding: 0 10px;
+  color: var(--text-normal);
+  border: 1px solid var(--line-visible);
+  border-radius: var(--control-radius);
+  background: var(--panel-inset);
+  font-size: 13px;
+}
+
+.photo-app .modal-backdrop :is(input, select, textarea):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* ------------------------------------------------------------------ footer */
+
+/* One footer: right aligned, one gap, one button geometry. Secondary, primary
+   and danger differ only by colour and emphasis. */
+.photo-app .modal-backdrop :is(.import-library-dialog, .collection-action-dialog) .dialog-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--control-group-gap);
+  margin-top: 18px;
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > button {
+  box-sizing: border-box;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  padding: 0 16px;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: var(--control-radius);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > .tool-button {
+  color: var(--text-normal);
+  border-color: var(--line-visible);
+  background: transparent;
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > .tool-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--panel-inset);
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > .primary-action {
+  color: var(--on-accent);
+  border-color: transparent;
+  background: var(--accent);
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > .primary-action:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--accent-strong);
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > .danger-primary-action {
+  color: var(--on-danger);
+  border-color: transparent;
+  background: var(--error);
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > .danger-primary-action:hover:not(:disabled) {
+  border-color: transparent;
+  filter: brightness(1.08);
+}
+
+.photo-app
+  .modal-backdrop
+  :is(.import-library-dialog, .collection-action-dialog)
+  .dialog-actions
+  > button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* The settings dialog keeps its own footer layout but shares the same button
+   geometry, so a dialog never mixes a 32px action with a 26px one. */
+.photo-app .modal-backdrop .settings-dialog-footer > button {
+  box-sizing: border-box;
+  height: var(--control-height-compact);
+  min-height: var(--control-height-compact);
+  padding: 0 16px;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: var(--control-radius);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}

@@ -75,3 +75,8 @@ reference/
 
 # Local acceptance runtime profiles
 /test-data/acceptance-*/
+
+# Local test runtime artifacts (Node compile cache and test-owned temp dirs)
+/test-data/node-compile-cache/
+/test-data/copy-export-tests-temp/
+/test-data/similarity-ui-vitest-temp/

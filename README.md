@@ -81,6 +81,7 @@ npm.cmd install
 
 1. 双击项目根目录的 `启动 PhotoOrganizer.cmd`。
 2. 脚本会检查 Node.js、npm、Rust MSVC toolchain、Microsoft C++ Build Tools、WebView2、配置文件和前端依赖状态。
+   当前终端未配置 C++ 工具时，启动器会查找已安装的 Visual Studio，并仅在本次启动进程中加载其开发环境。也可以从 Visual Studio 的 x64 开发者命令提示符启动。
 3. `package-lock.json` 与依赖 marker 不一致、marker 缺失或关键 CLI 缺失时，正常启动会运行 `npm install` 并刷新 marker。
    Node.js 22.12 可满足项目的构建要求；依赖同步时，npm 仍可能为开发依赖链中的
    `eslint-visitor-keys@5.0.1` 显示非阻断的 `EBADENGINE` 警告（其声明的 Node 范围不包含 22.12）。
@@ -104,13 +105,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\manual-build-sta
 
 发布资源校验按仓库规范 LF 字节计算固定 SHA-256；不得先做行尾规范化再校验。
 
-`-CheckOnly` 只读取并报告环境与依赖状态，不安装依赖、不写入 marker、不构建也不启动应用。缺少必要工具或依赖未同步时会返回非零退出码。Node.js 低于 `package.json` 声明的 22.12 时会显示项目 engine 警告，但不会仅因版本号阻止手动启动；实际构建失败时会报告构建命令的退出码。
+`-CheckOnly` 检查并报告环境与依赖状态，必要时在检查进程中临时加载已安装的 Visual Studio 开发环境。它不会安装依赖、写入 marker、构建或启动应用。缺少必要工具或依赖未同步时会返回非零退出码。Node.js 低于 `package.json` 声明的 22.12 时会显示项目 engine 警告，但不会仅因版本号阻止手动启动；实际构建失败时会报告构建命令的退出码。
 
 开发环境默认使用 `%TEMP%\PhotoOrganizer-dev-data` 保存测试数据库、缩略图和日志，不会自动扫描个人照片目录。需要测试已有应用数据时，再显式设置 `PHOTO_ORGANIZER_DATA_DIR`。
+手动启动默认在对应数据目录下使用 `webview2-profile` 保存浏览器本地存储。可通过 `PHOTO_ORGANIZER_WEBVIEW_DATA_DIR` 显式指定其他目录。此前创建的临时配置目录会保留，启动器不会删除或迁移它们。
 
 ### 模型启动与失败恢复
 
 `启动 PhotoOrganizer.cmd` 负责检查环境、构建并启动桌面窗口；窗口创建后，应用再于后台准备随包模型，因此缺失或损坏的模型资源不会阻止图库打开。语义题材模型确实 ready 后才会恢复数据库中排队的语义任务。模型准备失败时，任务保持 queued，等待后续成功启动恢复，不会被假报为完成。
+
+窗口创建后，图库目录一致性初始化在后台运行。数据库进入安全可查询状态后，图库立即绘制，不等待非关键启动请求全部完成。
 
 当前包只包含 SigLIP 2 Base。直接请求仓库未提供资源的 SigLIP 2 SO400M/14-384 profile 会返回明确错误，不会拿 Base 目录尝试装载 SO400M 权重。
 

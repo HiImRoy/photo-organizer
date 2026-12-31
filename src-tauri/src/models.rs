@@ -5,6 +5,13 @@ use crate::export_file_safety::DurableFileIdentity;
 
 pub const ASSET_QUERY_VERSION: u8 = 2;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchRatingChange {
+    pub rating: Option<i64>,
+    pub delta: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LibrarySummary {
@@ -245,7 +252,10 @@ pub enum AssetQueryRoot {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASSET_QUERY_VERSION, AssetQuery, AssetQueryRoot};
+    use super::{
+        ASSET_QUERY_VERSION, AssetQuery, AssetQueryRoot, AssetSortField, CaptureMetadataField,
+        CaptureMetadataFilter, CaptureMetadataOption, SortColorCategory,
+    };
 
     #[test]
     fn asset_query_root_accepts_camel_case_ipc_ids() {
@@ -262,10 +272,118 @@ mod tests {
         .expect("camelCase asset query should deserialize");
 
         assert_eq!(query.root, AssetQueryRoot::Source { library_id: 7 });
+        assert_eq!(
+            query.filter.capture_metadata,
+            CaptureMetadataFilter::default()
+        );
 
         let encoded = serde_json::to_value(query).expect("asset query should serialize");
         assert_eq!(encoded["root"]["libraryId"], 7);
         assert!(encoded["root"].get("library_id").is_none());
+    }
+
+    #[test]
+    fn capture_metadata_filter_and_field_use_camel_case_wire_names() {
+        let query: AssetQuery = serde_json::from_value(serde_json::json!({
+            "version": ASSET_QUERY_VERSION,
+            "root": { "kind": "all" },
+            "filter": {
+                "captureMetadata": {
+                    "camera": ["Canon EOS R5"],
+                    "lens": ["RF 50mm"],
+                    "focalLength": ["50"],
+                    "shutter": ["0.008"],
+                    "aperture": ["2.8"],
+                    "iso": ["100"]
+                }
+            },
+            "sort": "file_name",
+            "direction": "asc",
+            "page": 1,
+            "pageSize": 50
+        }))
+        .expect("capture metadata filter should deserialize");
+
+        assert_eq!(query.filter.capture_metadata.camera, ["Canon EOS R5"]);
+        assert_eq!(query.filter.capture_metadata.focal_length, ["50"]);
+        assert_eq!(
+            serde_json::to_value(CaptureMetadataField::FocalLength).expect("serialize field"),
+            "focalLength"
+        );
+        assert_eq!(
+            serde_json::to_value(query).expect("serialize query")["filter"]["captureMetadata"]["shutter"],
+            serde_json::json!(["0.008"])
+        );
+        let option = serde_json::to_value(CaptureMetadataOption {
+            value: "0.008".into(),
+            label: "1/125 s".into(),
+            asset_count: 3,
+        })
+        .expect("serialize option");
+        assert_eq!(option["assetCount"], 3);
+        assert!(option.get("asset_count").is_none());
+    }
+
+    #[test]
+    fn asset_sort_wire_contract_has_optional_color_and_metadata_fields() {
+        let legacy: AssetQuery = serde_json::from_value(serde_json::json!({
+            "version": ASSET_QUERY_VERSION,
+            "root": { "kind": "all" },
+            "filter": {},
+            "sort": "file_name",
+            "direction": "asc",
+            "page": 1,
+            "pageSize": 50
+        }))
+        .expect("legacy query without sortColor should deserialize");
+        assert_eq!(legacy.sort_color, None);
+        assert!(
+            serde_json::to_value(&legacy)
+                .expect("serialize legacy query")
+                .get("sortColor")
+                .is_none()
+        );
+
+        let color_query: AssetQuery = serde_json::from_value(serde_json::json!({
+            "version": ASSET_QUERY_VERSION,
+            "root": { "kind": "all" },
+            "filter": {},
+            "sort": "color_saturation",
+            "sortColor": "blue",
+            "direction": "desc",
+            "page": 1,
+            "pageSize": 50
+        }))
+        .expect("color sort query should deserialize");
+        assert_eq!(color_query.sort, AssetSortField::ColorSaturation);
+        assert_eq!(color_query.sort_color, Some(SortColorCategory::Blue));
+        let serialized = serde_json::to_value(color_query).expect("serialize color query");
+        assert_eq!(serialized["sortColor"], "blue");
+        assert!(
+            serde_json::from_value::<AssetQuery>(serde_json::json!({
+                "version": ASSET_QUERY_VERSION,
+                "root": { "kind": "all" },
+                "filter": {},
+                "sort": "file_name",
+                "sortColor": "red'); DROP TABLE assets;--",
+                "direction": "asc",
+                "page": 1,
+                "pageSize": 50
+            }))
+            .is_err()
+        );
+
+        for sort_name in [
+            "focal_length",
+            "aperture",
+            "iso",
+            "contrast",
+            "rating",
+            "color_saturation",
+            "color_area",
+        ] {
+            assert!(AssetSortField::parse(sort_name).is_some(), "{sort_name}");
+        }
     }
 }
 
@@ -278,6 +396,8 @@ pub struct AssetQuery {
     pub include_descendants: bool,
     pub filter: AssetFilter,
     pub sort: AssetSortField,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_color: Option<SortColorCategory>,
     pub direction: SortDirection,
     pub page: u32,
     pub page_size: u32,
@@ -295,6 +415,15 @@ pub enum SemanticMatchMode {
     All,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum RatingComparison {
+    #[default]
+    Gte,
+    Eq,
+    Lte,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetFilter {
@@ -304,6 +433,8 @@ pub struct AssetFilter {
     pub primary_categories: Vec<String>,
     #[serde(default)]
     pub auxiliary_tags: Vec<String>,
+    #[serde(default)]
+    pub excluded_auxiliary_tags: Vec<String>,
     #[serde(default)]
     pub semantic_match: SemanticMatchMode,
     #[serde(default)]
@@ -315,7 +446,23 @@ pub struct AssetFilter {
     #[serde(default)]
     pub ratings: Vec<i64>,
     #[serde(default)]
+    pub rating_comparison: RatingComparison,
+    #[serde(default)]
     pub color_labels: Vec<String>,
+    #[serde(default)]
+    pub unlabeled_only: bool,
+    #[serde(default)]
+    pub excluded_collection_id: Option<i64>,
+    #[serde(default)]
+    pub orientations: Vec<String>,
+    #[serde(default)]
+    pub aspect_ratios: Vec<String>,
+    #[serde(default)]
+    pub formats: Vec<String>,
+    #[serde(default)]
+    pub min_long_edge: Option<i64>,
+    #[serde(default)]
+    pub max_long_edge: Option<i64>,
     #[serde(default)]
     pub color_hue_center: Option<f64>,
     #[serde(default)]
@@ -337,13 +484,55 @@ pub struct AssetFilter {
     #[serde(default)]
     pub captured_to: Option<String>,
     #[serde(default)]
+    pub captured_time_from: Option<String>,
+    #[serde(default)]
+    pub captured_time_to: Option<String>,
+    #[serde(default)]
     pub analysis_status: Option<String>,
+    #[serde(default)]
+    pub capture_metadata: CaptureMetadataFilter,
     /// V1 compatibility field. V2 callers should express this as root.
     #[serde(default)]
     pub favorite_only: bool,
     /// V1 compatibility field. V2 callers should express this as root.
     #[serde(default)]
     pub collection_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureMetadataFilter {
+    #[serde(default)]
+    pub camera: Vec<String>,
+    #[serde(default)]
+    pub lens: Vec<String>,
+    #[serde(default)]
+    pub focal_length: Vec<String>,
+    #[serde(default)]
+    pub shutter: Vec<String>,
+    #[serde(default)]
+    pub aperture: Vec<String>,
+    #[serde(default)]
+    pub iso: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureMetadataField {
+    Camera,
+    Lens,
+    FocalLength,
+    Shutter,
+    Aperture,
+    Iso,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureMetadataOption {
+    pub value: String,
+    pub label: String,
+    pub asset_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -369,8 +558,15 @@ pub enum AssetSortField {
     FileName,
     CaptureTime,
     ModifiedTime,
+    FocalLength,
+    Aperture,
+    Iso,
     Brightness,
     Saturation,
+    Contrast,
+    Rating,
+    ColorSaturation,
+    ColorArea,
 }
 
 impl AssetSortField {
@@ -379,25 +575,86 @@ impl AssetSortField {
             "file_name" => Some(Self::FileName),
             "capture_time" => Some(Self::CaptureTime),
             "modified_time" => Some(Self::ModifiedTime),
+            "focal_length" => Some(Self::FocalLength),
+            "aperture" => Some(Self::Aperture),
+            "iso" => Some(Self::Iso),
             "brightness" => Some(Self::Brightness),
             "saturation" => Some(Self::Saturation),
+            "contrast" => Some(Self::Contrast),
+            "rating" => Some(Self::Rating),
+            "color_saturation" => Some(Self::ColorSaturation),
+            "color_area" => Some(Self::ColorArea),
             _ => None,
         }
     }
 
-    pub fn sql_expression(self) -> &'static str {
+    pub fn sql_expression(self, sort_color: SortColorCategory) -> String {
         match self {
-            Self::FileName => "a.file_name COLLATE NOCASE",
-            Self::CaptureTime => {
-                "CASE WHEN a.capture_time IS NULL THEN 1 ELSE 0 END, a.capture_time"
-            }
-            Self::ModifiedTime => "a.modified_at",
-            Self::Brightness => {
-                "CASE WHEN tf.brightness_mean IS NULL THEN 1 ELSE 0 END, tf.brightness_mean"
-            }
-            Self::Saturation => {
-                "CASE WHEN cf.saturation_mean IS NULL THEN 1 ELSE 0 END, cf.saturation_mean"
-            }
+            Self::FileName => "a.file_name COLLATE NOCASE".into(),
+            Self::CaptureTime => "a.capture_time".into(),
+            Self::ModifiedTime => "a.modified_at".into(),
+            Self::FocalLength => "CASE WHEN a.focal_length > 0 THEN a.focal_length END".into(),
+            Self::Aperture => "CASE WHEN a.aperture > 0 THEN a.aperture END".into(),
+            Self::Iso => "CASE WHEN a.iso > 0 THEN a.iso END".into(),
+            Self::Brightness => "tf.brightness_mean".into(),
+            Self::Saturation => "cf.saturation_mean".into(),
+            Self::Contrast => "tf.contrast".into(),
+            Self::Rating => "a.rating".into(),
+            Self::ColorSaturation => format!(
+                "asset_color_saturation(cf.dominant_colors_json, '{}')",
+                sort_color.as_sql_value()
+            ),
+            Self::ColorArea => format!(
+                "asset_color_area(cf.dominant_colors_json, '{}')",
+                sort_color.as_sql_value()
+            ),
+        }
+    }
+
+    /// Put missing metadata last for either direction, then apply the requested
+    /// direction to the value. Color is an enum-backed SQL literal.
+    pub fn order_by_sql(self, direction: SortDirection, sort_color: SortColorCategory) -> String {
+        let expression = self.sql_expression(sort_color);
+        format!("{expression} {} NULLS LAST", direction.sql())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SortColorCategory {
+    #[default]
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+}
+
+impl SortColorCategory {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "red" => Some(Self::Red),
+            "orange" => Some(Self::Orange),
+            "yellow" => Some(Self::Yellow),
+            "green" => Some(Self::Green),
+            "cyan" => Some(Self::Cyan),
+            "blue" => Some(Self::Blue),
+            "purple" => Some(Self::Purple),
+            _ => None,
+        }
+    }
+
+    pub const fn as_sql_value(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Cyan => "cyan",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
         }
     }
 }
@@ -453,7 +710,7 @@ pub struct SemanticTaskResponse {
     pub accepted: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SemanticProgress {
     pub job_id: String,
@@ -470,6 +727,12 @@ pub struct SemanticProgress {
     pub model_name: String,
     pub model_version: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub requested_batch_size: Option<usize>,
+    #[serde(default)]
+    pub actual_batch_size: Option<usize>,
+    #[serde(default)]
+    pub batch_reduction_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -943,7 +1206,13 @@ pub enum OrganizationPlanScopeV2 {
 pub enum CopyExportLayout {
     #[default]
     PreserveOriginal,
+    CaptureYear,
     CaptureYearMonth,
+    CaptureYearMonthDay,
+    /// Every file directly in the new folder, with no subdirectories.
+    Flat,
+    /// One folder per source library, original folders kept inside it.
+    LibraryFolder,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -956,14 +1225,56 @@ pub enum CopyExportConflictPolicy {
     ShortHash,
 }
 
+/// What to do when a photo has no EXIF capture time.
+///
+/// The two `filename_*` variants recover a timestamp that the file name itself
+/// carries (WeChat `mmexport<ms>`, `IMG_YYYYMMDD_HHMMSS`, ...). The recovered
+/// time is always reported as `filename` provenance and never written back to
+/// the catalog.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingCaptureTimePolicy {
+    /// EXIF, then the file name, otherwise the `未知日期` folder.
     #[default]
-    Block,
-    PreserveOriginalFolders,
+    FilenameThenUnknownFolder,
+    /// EXIF, then the file name, otherwise the original folders.
+    FilenameThenPreserveOriginalFolders,
+    /// EXIF only; anything else goes to the `未知日期` folder.
     UnknownFolder,
+    /// EXIF only; anything else keeps its original folders.
+    PreserveOriginalFolders,
+    /// EXIF, then the file name, then the file modification time.
+    ModifiedTime,
     Skip,
+    Block,
+}
+
+impl MissingCaptureTimePolicy {
+    /// Whether a timestamp embedded in the file name may be used.
+    pub fn allows_filename_time(self) -> bool {
+        matches!(
+            self,
+            Self::FilenameThenUnknownFolder
+                | Self::FilenameThenPreserveOriginalFolders
+                | Self::ModifiedTime
+        )
+    }
+
+    /// Whether the file modification time may be used as a last resort.
+    pub fn allows_modified_time(self) -> bool {
+        matches!(self, Self::ModifiedTime)
+    }
+}
+
+/// Where the time used for folders and file names came from.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyTimeSource {
+    Exif,
+    Filename,
+    Modified,
+    #[default]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -976,15 +1287,115 @@ pub struct CopyExportRules {
     pub conflict_policy: CopyExportConflictPolicy,
     #[serde(default)]
     pub missing_capture_time_policy: MissingCaptureTimePolicy,
+    /// Prefix files whose time stays unknown when the layout is flat, where no
+    /// `未知日期` folder can carry the information.
+    #[serde(default = "default_true")]
+    pub mark_unknown_time_in_flat: bool,
+    #[serde(default)]
+    pub file_name: CopyExportFileNameRules,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// One pickable piece of a generated file name. The UI never shows raw
+/// template syntax; it appends and reorders these named segments.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyExportNameSegment {
+    CaptureDate,
+    CaptureTime,
+    Camera,
+    Lens,
+    OriginalStem,
+    Sequence,
+    Rating,
+    Category,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyExportInvalidCharPolicy {
+    /// Refuse the file and explain which character is not allowed.
+    #[default]
+    Block,
+    /// Replace the offending character with an underscore.
+    Replace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyExportFileNameRules {
+    /// Off means the original file name is kept untouched.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub segments: Vec<CopyExportNameSegment>,
+    #[serde(default = "default_date_format")]
+    pub date_format: String,
+    #[serde(default = "default_time_format")]
+    pub time_format: String,
+    #[serde(default = "default_name_separator")]
+    pub separator: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
+    #[serde(default)]
+    pub invalid_char_policy: CopyExportInvalidCharPolicy,
+}
+
+fn default_date_format() -> String {
+    "yyyy-MM-dd".into()
+}
+
+fn default_time_format() -> String {
+    "HH-mm-ss".into()
+}
+
+fn default_name_separator() -> String {
+    "_".into()
+}
+
+impl Default for CopyExportFileNameRules {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            segments: vec![
+                CopyExportNameSegment::CaptureDate,
+                CopyExportNameSegment::CaptureTime,
+                CopyExportNameSegment::OriginalStem,
+            ],
+            date_format: default_date_format(),
+            time_format: default_time_format(),
+            separator: default_name_separator(),
+            prefix: String::new(),
+            suffix: String::new(),
+            invalid_char_policy: CopyExportInvalidCharPolicy::Block,
+        }
+    }
+}
+
+/// A user-saved naming recipe. Presets are created by the user, never shipped
+/// with the app, and only carry the naming rules.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyExportNamePreset {
+    pub id: String,
+    pub name: String,
+    pub file_name: CopyExportFileNameRules,
 }
 
 impl Default for CopyExportRules {
     fn default() -> Self {
         Self {
-            version: "copy-export-rules-v1".into(),
+            version: "copy-export-rules-v2".into(),
             layout: CopyExportLayout::PreserveOriginal,
             conflict_policy: CopyExportConflictPolicy::Block,
-            missing_capture_time_policy: MissingCaptureTimePolicy::Block,
+            missing_capture_time_policy: MissingCaptureTimePolicy::FilenameThenUnknownFolder,
+            mark_unknown_time_in_flat: true,
+            file_name: CopyExportFileNameRules::default(),
         }
     }
 }
@@ -1066,6 +1477,25 @@ pub struct OrganizationPlanItemV2 {
     pub target_path: String,
     pub status: CopyPlanItemStatus,
     pub issues: Vec<CopyPlanIssue>,
+    /// Origin of the time used for folders and file names.
+    #[serde(default)]
+    pub time_source: CopyTimeSource,
+    /// The resolved time in `YYYY-MM-DDTHH:MM:SS` local form, when known.
+    #[serde(default)]
+    pub effective_time: Option<String>,
+    /// File name inside the target folder, so the UI can show old → new.
+    #[serde(default)]
+    pub target_file_name: String,
+    /// Values used by the naming segments, kept for the preview and the
+    /// manifest so a rename can be audited without reopening the sources.
+    #[serde(default)]
+    pub camera_model: Option<String>,
+    #[serde(default)]
+    pub lens_model: Option<String>,
+    #[serde(default)]
+    pub rating: i64,
+    #[serde(default)]
+    pub category: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1086,6 +1516,14 @@ pub struct OrganizationPlanSummaryV2 {
     pub created_at: String,
     pub rules: CopyExportRules,
     pub tree: OrganizationTreeNode,
+    /// Items whose time came from the file name, the modification time, or
+    /// stayed unknown. The UI shows these counts next to the preview.
+    #[serde(default)]
+    pub filename_time_count: u64,
+    #[serde(default)]
+    pub modified_time_count: u64,
+    #[serde(default)]
+    pub unknown_time_count: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

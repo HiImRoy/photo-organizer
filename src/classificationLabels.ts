@@ -13,11 +13,18 @@ export const PRIMARY_CATEGORY_OPTIONS = [
 export const AUXILIARY_TAG_OPTIONS = [
   ["single_person", "单人"],
   ["multiple_people", "多人"],
-  ["animal", "动物"],
-  ["vehicle", "车辆"],
-  ["food", "食物"],
+  ["cat", "猫"],
+  ["dog", "狗"],
+  ["bird", "鸟"],
+  ["other_animal", "其他动物"],
+  ["car", "汽车"],
+  ["bicycle", "自行车"],
+  ["other_vehicle", "其他交通工具"],
+  ["food", "美食"],
   ["plant", "植物"],
 ] as const;
+
+export const SUBJECT_UNKNOWN_FILTER_ID = "subject_unknown";
 
 const ACTIVE_PRIMARY_CATEGORY_IDS: ReadonlySet<string> = new Set(
   PRIMARY_CATEGORY_OPTIONS.map(([value]) => value),
@@ -89,6 +96,7 @@ const FALLBACK_LABELS = new Map<string, string>([
   ["photo_plant", "植物"],
   ["photo_documentary", "纪实（历史标签）"],
   ["unknown", "未分类（历史标签）"],
+  [SUBJECT_UNKNOWN_FILTER_ID, "未知"],
   ["still_life", "静物"],
   ["screenshot", "截图"],
   ["mountain", "山"],
@@ -98,6 +106,19 @@ const FALLBACK_LABELS = new Map<string, string>([
   ["other", "其他"],
   ["single_person", "单人"],
   ["multiple_people", "多人"],
+  ["cat", "猫"],
+  ["dog", "狗"],
+  ["bird", "鸟"],
+  ["other_animal", "其他动物"],
+  ["car", "汽车"],
+  ["bicycle", "自行车"],
+  ["other_vehicle", "其他交通工具"],
+  ["food", "美食"],
+  ["plant", "植物"],
+  // Retired 10-tag subject ids, kept readable for pre-migration rows.
+  ["potted_plant", "花盆植物"],
+  ["animal", "动物"],
+  ["vehicle", "车辆"],
   ["scenery", "风景（历史派生）"],
   ["person", "单人"],
   ["portrait", "单人"],
@@ -133,7 +154,7 @@ const LEGACY_SUBJECT_ALIASES = new Map<string, string>([
   ["person", "single_person"],
   ["portrait", "single_person"],
   ["group", "multiple_people"],
-  ["pet", "animal"],
+  ["pet", "other_animal"],
 ]);
 
 export function canonicalClassificationValue(
@@ -265,6 +286,16 @@ export function auxiliaryTagOptions(
         .filter((option) => ACTIVE_AUXILIARY_TAG_IDS.has(option.value)),
     ],
   );
+}
+
+/** Subject filter options: the 11 stored labels plus the 未知 bucket. */
+export function subjectFilterOptions(catalog: SemanticLabelDescriptor[]) {
+  return [...auxiliaryTagOptions(catalog), { value: SUBJECT_UNKNOWN_FILTER_ID, label: "未知" }];
+}
+
+export function canonicalSubjectFilterValue(value: string): string {
+  if (value === "potted_plant") return "plant";
+  return canonicalClassificationValue(value, "tag") ?? value;
 }
 
 function mergeOptions(

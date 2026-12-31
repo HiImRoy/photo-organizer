@@ -1,0 +1,31 @@
+.photo-app .settings-column-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.photo-app .settings-column-apply {
+  height: var(--control-height-compact);
+  padding: 0 10px;
+  color: var(--text-high);
+  background: var(--panel-inset);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--control-radius);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.photo-app .settings-column-apply:hover {
+  border-color: var(--accent);
+}
+
+.photo-app .settings-shortcut-conflict {
+  display: block;
+  padding: 2px;
+  color: var(--text-high);
+  font-size: 10px;
+}
+
+.photo-app .settings-shortcut-field input[aria-invalid="true"] {
+  border-color: var(--accent);
+}

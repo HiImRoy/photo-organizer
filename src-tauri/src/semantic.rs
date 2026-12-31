@@ -58,6 +58,10 @@ pub const SIGLIP2_SO400M14_384_VISION_SHA256: &str =
     "75aafa7f17d15cf3c7ab9335ac87832f7e01b7391fdfa33263d4b1e80eff51ce";
 pub const SIGLIP2_SO400M14_384_TEXT_SHA256: &str =
     "3423f71ad99e102bf3c389fb0ebafd181faec6dedef9e28ddf17ecc6852e0397";
+// The So400M export ships the same SigLIP sentencepiece tokenizer as Base;
+// its digest is pinned from the bundled file.
+pub const SIGLIP2_SO400M14_384_TOKENIZER_SHA256: &str =
+    "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322";
 pub const SIGLIP2_SO400M14_384_SOURCE_URL: &str =
     "https://huggingface.co/onnx-community/siglip2-so400m-patch14-384-ONNX";
 pub const MOBILECLIP_MODEL_NAME: &str = "MobileCLIP-S0";
@@ -82,7 +86,7 @@ const IMAGE_SIZE: usize = 224;
 const PLACES365_IMAGE_SIZE: usize = 224;
 const TOKEN_LENGTH: usize = 77;
 const PAD_TOKEN_ID: u32 = 49_407;
-const MAX_LABELS: usize = 8;
+const MAX_PLACES365_RAW_CANDIDATES: usize = 8;
 const IMAGE_MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
 const IMAGE_STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
 const PLACES365_IMAGE_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -256,10 +260,7 @@ const SIGLIP2_SO400M14_384_MANIFEST: TopicModelManifest = TopicModelManifest {
     tokenizer_file: SIGLIP2_SO400M14_384_TOKENIZER_FILE,
     vision_sha256: Some(SIGLIP2_SO400M14_384_VISION_SHA256),
     text_sha256: Some(SIGLIP2_SO400M14_384_TEXT_SHA256),
-    // The upstream model card does not publish a tokenizer SHA-256 in the
-    // repository metadata. Keep this unset instead of inventing one; a future
-    // packaged resource must pin it before it is marked fully verified.
-    tokenizer_sha256: None,
+    tokenizer_sha256: Some(SIGLIP2_SO400M14_384_TOKENIZER_SHA256),
     source_url: SIGLIP2_SO400M14_384_SOURCE_URL,
     license: "Apache-2.0",
     image_size: 384,
@@ -458,6 +459,18 @@ pub(crate) fn build_session_builder(
             #[cfg(windows)]
             {
                 builder
+                    // DirectML sessions must not keep a memory pattern: the
+                    // pattern sizes its cached intermediate buffers to the
+                    // largest batch the process has ever run and never gives
+                    // them back, so lowering the batch size afterwards still
+                    // leaves the whole card allocated. Buffers are therefore
+                    // sized to the batch actually running.
+                    .with_memory_pattern(false)
+                    .map_err(|error| {
+                        SemanticError::Inference(format!(
+                            "could not disable the {model_name} memory pattern: {error}"
+                        ))
+                    })?
                     .with_execution_providers([ort::ep::DirectML::default()
                         .with_device_filter(ort::ep::directml::DeviceFilter::Gpu)
                         .with_performance_preference(
@@ -490,6 +503,10 @@ pub struct ModelMetadata {
 }
 
 pub fn default_topic_model_metadata() -> ModelMetadata {
+    // Fallback identity for callers that do not know which model is loaded
+    // (mostly tests and un-migrated databases). Production analysis always
+    // passes the loaded classifier's metadata explicitly, and the read-side
+    // SQL prefers the registered active model row over this default.
     ModelMetadata {
         name: SIGLIP2_MODEL_NAME.into(),
         version: SIGLIP2_MODEL_VERSION.into(),
@@ -575,6 +592,8 @@ pub enum SemanticError {
     InvalidInput(String),
     #[error("semantic inference failed: {0}")]
     Inference(String),
+    #[error("semantic GPU batch capacity exceeded: {0}")]
+    BatchCapacity(String),
 }
 
 pub trait SemanticClassifier: Send + Sync {
@@ -668,10 +687,21 @@ pub fn canonical_subject_id(label_id: &str) -> Option<&'static str> {
     match label_id {
         "single_person" => Some("single_person"),
         "multiple_people" => Some("multiple_people"),
-        "animal" => Some("animal"),
-        "vehicle" => Some("vehicle"),
+        "cat" => Some("cat"),
+        "dog" => Some("dog"),
+        "bird" => Some("bird"),
+        "other_animal" => Some("other_animal"),
+        "car" => Some("car"),
+        "bicycle" => Some("bicycle"),
+        "other_vehicle" => Some("other_vehicle"),
         "food" => Some("food"),
         "plant" => Some("plant"),
+        // Retired 10-tag ids stay canonical for their own layer so pre-migration
+        // rows remain readable until re-analysis replaces them. They are never
+        // produced by the 12-tag taxonomy and are not offered as new choices.
+        "animal" => Some("animal"),
+        "vehicle" => Some("vehicle"),
+        "potted_plant" => Some("potted_plant"),
         "person" | "portrait" => Some("single_person"),
         "group" => Some("multiple_people"),
         "pet" => Some("animal"),
@@ -750,6 +780,10 @@ pub fn known_display_name_for_label_id(label_id: &str) -> Option<&'static str> {
             "vehicle" => Some("车辆"),
             "food" => Some("食物"),
             "plant" => Some("植物"),
+            "cat" => Some("猫"),
+            "dog" => Some("狗"),
+            "bicycle" => Some("自行车"),
+            "potted_plant" => Some("花盆植物"),
             _ => None,
         })
         .or_else(|| {
@@ -1038,21 +1072,14 @@ impl Places365Classifier {
                 topic_output,
                 select_places365_environment(&probabilities, &self.outdoor_by_leaf),
             );
-            let mut raw_similarities = topic_output
-                .map(|output| output.raw_similarities.clone())
-                .unwrap_or_default();
-            raw_similarities.extend(places365_raw_similarities(
-                &probabilities,
-                &self.categories,
-                &self.leaf_cluster_indexes,
-            ));
-            raw_similarities.sort_by(|left, right| {
-                right
-                    .similarity
-                    .total_cmp(&left.similarity)
-                    .then(left.label_id.cmp(&right.label_id))
-            });
-            raw_similarities.truncate(MAX_LABELS);
+            let raw_similarities = merge_raw_similarities(
+                topic_output,
+                places365_raw_similarities(
+                    &probabilities,
+                    &self.categories,
+                    &self.leaf_cluster_indexes,
+                ),
+            );
             let embedding = topic_output
                 .map(|output| output.embedding.clone())
                 .unwrap_or_default();
@@ -1069,9 +1096,57 @@ impl Places365Classifier {
 fn cpu_fallback_backend(
     backend: ExecutionBackend,
     error: &SemanticError,
+    image_count: usize,
 ) -> Option<ExecutionBackend> {
-    (backend.is_gpu() && matches!(error, SemanticError::Inference(_)))
-        .then_some(ExecutionBackend::Cpu)
+    if !backend.is_gpu() {
+        return None;
+    }
+    match error {
+        SemanticError::Inference(_) => Some(ExecutionBackend::Cpu),
+        SemanticError::BatchCapacity(_) if image_count <= 1 => Some(ExecutionBackend::Cpu),
+        _ => None,
+    }
+}
+
+fn batched_ort_inference_error(error: ort::Error, backend: ExecutionBackend) -> SemanticError {
+    classify_batched_ort_failure(error.code(), error.to_string(), backend)
+}
+
+fn classify_batched_ort_failure(
+    error_code: ort::ErrorCode,
+    message: String,
+    backend: ExecutionBackend,
+) -> SemanticError {
+    let provider_runtime_error = matches!(
+        error_code,
+        ort::ErrorCode::GenericFailure
+            | ort::ErrorCode::RuntimeException
+            | ort::ErrorCode::ExecutionProviderFailure
+    );
+    if backend.is_gpu() && provider_runtime_error && is_gpu_capacity_failure_text(&message) {
+        SemanticError::BatchCapacity(message)
+    } else {
+        SemanticError::Inference(message)
+    }
+}
+
+fn is_gpu_capacity_failure_text(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "e_outofmemory",
+        "0x8007000e",
+        "0xc0000017",
+        "out of memory",
+        "outofmemory",
+        "insufficient memory",
+        "not enough memory",
+        "memory allocation failed",
+        "failed to allocate",
+        "allocation failed",
+        "resource exhausted",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
 }
 
 fn topic_outputs_for_batch(
@@ -1176,7 +1251,8 @@ impl SemanticClassifier for Places365Classifier {
 
         let first_result = self.classify_with_runtime(&mut runtime, images);
         if let Err(error) = first_result {
-            let Some(cpu_backend) = cpu_fallback_backend(runtime.backend, &error) else {
+            let Some(cpu_backend) = cpu_fallback_backend(runtime.backend, &error, images.len())
+            else {
                 return Err(error);
             };
 
@@ -1198,13 +1274,18 @@ impl SemanticClassifier for Places365Classifier {
                     return Err(SemanticError::Inference(message));
                 }
             }
-            return self
-                .classify_with_runtime(&mut runtime, images)
-                .map_err(|retry_error| {
-                    SemanticError::Inference(format!(
-                        "DirectML inference failed: {original_error}; CPU retry failed: {retry_error}"
-                    ))
-                });
+            let mut outputs = Vec::with_capacity(images.len());
+            for image_batch in images.chunks(crate::gpu::CPU_ANALYSIS_BATCH_LIMIT) {
+                match self.classify_with_runtime(&mut runtime, image_batch) {
+                    Ok(mut batch_outputs) => outputs.append(&mut batch_outputs),
+                    Err(retry_error) => {
+                        return Err(SemanticError::Inference(format!(
+                            "DirectML inference failed: {original_error}; CPU retry failed: {retry_error}"
+                        )));
+                    }
+                }
+            }
+            return Ok(outputs);
         }
         first_result
     }
@@ -1627,10 +1708,7 @@ impl OpenVocabularyClipClassifier {
             &tokenizer_path,
             match variant {
                 OpenClipVariant::Siglip2Base => Some(SIGLIP2_TOKENIZER_SHA256),
-                // The upstream So400M repository does not publish a tokenizer
-                // digest. Its graph files remain pinned and verified; this
-                // profile still requires the tokenizer file to exist and parse.
-                OpenClipVariant::Siglip2So400m14_384 => None,
+                OpenClipVariant::Siglip2So400m14_384 => Some(SIGLIP2_SO400M14_384_TOKENIZER_SHA256),
                 OpenClipVariant::MobileclipS0 => Some(MOBILECLIP_TOKENIZER_SHA256),
             },
         )?;
@@ -1748,10 +1826,17 @@ impl OpenVocabularyClipClassifier {
             }
             OpenClipGraph::Split { text, .. } => {
                 let mut session = text.lock();
+                let output_name =
+                    split_embedding_output_name(&session, "text_embeds").ok_or_else(|| {
+                        SemanticError::Inference(
+                            "SigLIP 2 SO400M text graph must expose text_embeds or pooler_output"
+                                .into(),
+                        )
+                    })?;
                 let outputs = session
                     .run(ort::inputs! { "input_ids" => input_ids })
                     .map_err(inference_error)?;
-                outputs["text_embeds"]
+                outputs[output_name]
                     .try_extract_tensor::<f32>()
                     .map_err(inference_error)
                     .map(|(_, data)| data.to_vec())?
@@ -1817,7 +1902,7 @@ impl OpenVocabularyClipClassifier {
                         "input_ids" => input_ids,
                         "pixel_values" => pixel_values,
                     })
-                    .map_err(inference_error)?;
+                    .map_err(|error| batched_ort_inference_error(error, self.backend))?;
                 let image_data = outputs["image_embeds"]
                     .try_extract_tensor::<f32>()
                     .map_err(inference_error)
@@ -1834,10 +1919,17 @@ impl OpenVocabularyClipClassifier {
             }
             OpenClipGraph::Split { vision, .. } => {
                 let mut session = vision.lock();
+                let output_name = split_embedding_output_name(&session, "image_embeds")
+                    .ok_or_else(|| {
+                        SemanticError::Inference(
+                            "SigLIP 2 SO400M vision graph must expose image_embeds or pooler_output"
+                                .into(),
+                        )
+                    })?;
                 let outputs = session
                     .run(ort::inputs! { "pixel_values" => pixel_values })
-                    .map_err(inference_error)?;
-                let image_data = outputs["image_embeds"]
+                    .map_err(|error| batched_ort_inference_error(error, self.backend))?;
+                let image_data = outputs[output_name]
                     .try_extract_tensor::<f32>()
                     .map_err(inference_error)
                     .map(|(_, data)| data.to_vec())?;
@@ -2069,9 +2161,12 @@ fn load_topic_classifier(
         TopicModelKind::Siglip2Base
         | TopicModelKind::Siglip2So400m14_384
         | TopicModelKind::MobileclipS0 => {
+            // Each profile lives in its own sibling directory next to the
+            // bundled Base directory; never read another profile's weights.
+            let topic_model_dir = topic_model_resource_dir(model_dir, topic_model);
             Ok(Box::new(OpenVocabularyClipClassifier::load_with_backend(
                 topic_model,
-                model_dir,
+                &topic_model_dir,
                 runtime_path,
                 backend,
             )?))
@@ -2143,14 +2238,12 @@ fn validate_siglip2_split_vision_contract(session: &Session) -> Result<(), Seman
         .iter()
         .map(|input| input.name())
         .collect::<Vec<_>>();
-    let output_names = session
-        .outputs()
-        .iter()
-        .map(|output| output.name())
-        .collect::<Vec<_>>();
-    if !input_names.contains(&"pixel_values") || !output_names.contains(&"image_embeds") {
+    if !input_names.contains(&"pixel_values")
+        || split_embedding_output_name(session, "image_embeds").is_none()
+    {
         return Err(SemanticError::Inference(
-            "SigLIP 2 SO400M vision graph must expose pixel_values and image_embeds".into(),
+            "SigLIP 2 SO400M vision graph must expose pixel_values and image_embeds or pooler_output"
+                .into(),
         ));
     }
     Ok(())
@@ -2162,17 +2255,33 @@ fn validate_siglip2_split_text_contract(session: &Session) -> Result<(), Semanti
         .iter()
         .map(|input| input.name())
         .collect::<Vec<_>>();
-    let output_names = session
+    if !input_names.contains(&"input_ids")
+        || split_embedding_output_name(session, "text_embeds").is_none()
+    {
+        return Err(SemanticError::Inference(
+            "SigLIP 2 SO400M text graph must expose input_ids and text_embeds or pooler_output"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Split SigLIP 2 towers are exported from `Siglip2Model`, whose pooled
+/// features are named `pooler_output`. Older exports expose the projected
+/// `image_embeds` / `text_embeds` names instead, so both are accepted.
+fn split_embedding_output_name(session: &Session, preferred: &'static str) -> Option<&'static str> {
+    let names = session
         .outputs()
         .iter()
         .map(|output| output.name())
         .collect::<Vec<_>>();
-    if !input_names.contains(&"input_ids") || !output_names.contains(&"text_embeds") {
-        return Err(SemanticError::Inference(
-            "SigLIP 2 SO400M text graph must expose input_ids and text_embeds".into(),
-        ));
+    if names.contains(&preferred) {
+        Some(preferred)
+    } else if names.contains(&"pooler_output") {
+        Some("pooler_output")
+    } else {
+        None
     }
-    Ok(())
 }
 
 fn validate_mobileclip_text_contract(session: &Session) -> Result<(), SemanticError> {
@@ -2348,7 +2457,7 @@ fn places365_raw_similarities(
     ranked.sort_by(|left, right| right.1.total_cmp(left.1).then(left.0.cmp(&right.0)));
     ranked
         .into_iter()
-        .take(MAX_LABELS)
+        .take(MAX_PLACES365_RAW_CANDIDATES)
         .filter_map(|(index, probability)| {
             let cluster = places365::SCENE_CLUSTERS.get(*leaf_cluster_indexes.get(index)?)?;
             Some(SemanticSimilarity {
@@ -2362,6 +2471,23 @@ fn places365_raw_similarities(
             })
         })
         .collect()
+}
+
+fn merge_raw_similarities(
+    topic_output: Option<&SemanticAnalysisOutput>,
+    places365_candidates: Vec<SemanticSimilarity>,
+) -> Vec<SemanticSimilarity> {
+    let mut candidates = topic_output
+        .map(|output| output.raw_similarities.clone())
+        .unwrap_or_default();
+    candidates.extend(places365_candidates);
+    candidates.sort_by(|left, right| {
+        right
+            .similarity
+            .total_cmp(&left.similarity)
+            .then(left.label_id.cmp(&right.label_id))
+    });
+    candidates
 }
 
 pub(crate) fn merge_topic_and_environment_predictions(
@@ -3062,20 +3188,56 @@ mod tests {
     #[test]
     fn directml_inference_failure_selects_cpu_once() {
         let inference_error = SemanticError::Inference("DirectML device failure".into());
-        let backend = cpu_fallback_backend(ExecutionBackend::DirectMl, &inference_error)
+        let backend = cpu_fallback_backend(ExecutionBackend::DirectMl, &inference_error, 4)
             .expect("DirectML should fall back to CPU");
         assert_eq!(backend, ExecutionBackend::Cpu);
         assert_eq!(
-            cpu_fallback_backend(backend, &inference_error),
+            cpu_fallback_backend(backend, &inference_error, 4),
             None,
             "a CPU runtime must not trigger another GPU fallback"
         );
         assert_eq!(
             cpu_fallback_backend(
                 ExecutionBackend::DirectMl,
-                &SemanticError::InvalidInput("not a runtime failure".into())
+                &SemanticError::InvalidInput("not a runtime failure".into()),
+                4
             ),
             None
+        );
+    }
+
+    #[test]
+    fn directml_allocation_errors_are_split_before_cpu_fallback() {
+        let capacity_error = classify_batched_ort_failure(
+            ort::ErrorCode::ExecutionProviderFailure,
+            "DirectML E_OUTOFMEMORY (0x8007000E): allocation failed".into(),
+            ExecutionBackend::DirectMl,
+        );
+        assert!(matches!(
+            &capacity_error,
+            SemanticError::BatchCapacity(message) if message.contains("E_OUTOFMEMORY")
+        ));
+        assert_eq!(
+            cpu_fallback_backend(ExecutionBackend::DirectMl, &capacity_error, 24),
+            None,
+            "multi-image capacity errors must reach worker-level splitting"
+        );
+        assert_eq!(
+            cpu_fallback_backend(ExecutionBackend::DirectMl, &capacity_error, 1),
+            Some(ExecutionBackend::Cpu),
+            "a single-image capacity error should use the existing CPU fallback"
+        );
+
+        let non_capacity_error = classify_batched_ort_failure(
+            ort::ErrorCode::ExecutionProviderFailure,
+            "DirectML device failure".into(),
+            ExecutionBackend::DirectMl,
+        );
+        assert!(matches!(&non_capacity_error, SemanticError::Inference(_)));
+        assert_eq!(
+            cpu_fallback_backend(ExecutionBackend::DirectMl, &non_capacity_error, 24),
+            Some(ExecutionBackend::Cpu),
+            "generic DirectML errors retain the existing CPU fallback"
         );
     }
 
@@ -3096,6 +3258,58 @@ mod tests {
     }
 
     #[test]
+    fn weak_topic_evidence_survives_places365_candidates_without_cross_source_truncation() {
+        let topic_output = SemanticAnalysisOutput {
+            predictions: Vec::new(),
+            embedding: vec![0.0; 768],
+            raw_similarities: topics::TOPIC_LABELS
+                .iter()
+                .map(|label| SemanticSimilarity {
+                    label_id: label.id.into(),
+                    display_name: label.display_name.into(),
+                    category_group: "topic_candidate".into(),
+                    similarity: 0.001,
+                    threshold: label.threshold,
+                })
+                .collect(),
+        };
+        let probabilities = (0..10)
+            .map(|index| 1.0 - (index as f32 * 0.1))
+            .collect::<Vec<_>>();
+        let categories = (0..probabilities.len())
+            .map(|index| format!("scene_{index}"))
+            .collect::<Vec<_>>();
+        let leaf_cluster_indexes = vec![0; probabilities.len()];
+        let places_candidates =
+            places365_raw_similarities(&probabilities, &categories, &leaf_cluster_indexes);
+
+        assert_eq!(places_candidates.len(), MAX_PLACES365_RAW_CANDIDATES);
+        assert!(
+            !places_candidates
+                .iter()
+                .any(|candidate| candidate.label_id == "scene_8")
+        );
+
+        let merged = merge_raw_similarities(Some(&topic_output), places_candidates);
+        assert_eq!(
+            merged.len(),
+            topics::TOPIC_LABELS.len() + MAX_PLACES365_RAW_CANDIDATES
+        );
+        for topic in topics::TOPIC_LABELS {
+            assert!(merged.iter().any(|candidate| {
+                candidate.category_group == "topic_candidate" && candidate.label_id == topic.id
+            }));
+        }
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|candidate| candidate.category_group == "places365_leaf")
+                .count(),
+            MAX_PLACES365_RAW_CANDIDATES
+        );
+    }
+
+    #[test]
     fn unavailable_classifier_never_returns_labels() {
         let classifier = UnavailableClassifier::default();
         let result =
@@ -3107,7 +3321,13 @@ mod tests {
     #[test]
     fn catalog_has_stable_unique_ids_and_group_metadata() {
         let catalog = semantic_catalog();
-        assert_eq!(catalog.len(), topics::ACTIVE_TOPIC_IDS.len() + 1 + 2 + 6);
+        assert_eq!(
+            catalog.len(),
+            topics::ACTIVE_TOPIC_IDS.len()
+                + 1
+                + CONTEXT_LABELS.len()
+                + crate::subject::subject_catalog().len()
+        );
         let mut ids = catalog
             .iter()
             .map(|label| label.id.as_str())
@@ -3187,7 +3407,7 @@ mod tests {
                 .iter()
                 .filter(|label| label.category_group == "subject")
                 .count(),
-            6
+            crate::subject::subject_catalog().len()
         );
         assert!(!catalog.iter().any(|label| label.id == "scenery"));
         assert!(catalog
@@ -3225,6 +3445,9 @@ mod tests {
         assert_eq!(canonical_subject_id("portrait"), Some("single_person"));
         assert_eq!(canonical_subject_id("group"), Some("multiple_people"));
         assert_eq!(canonical_subject_id("pet"), Some("animal"));
+        for label_id in ["cat", "dog", "bicycle", "potted_plant"] {
+            assert_eq!(canonical_subject_id(label_id), Some(label_id));
+        }
         assert_eq!(canonical_topic_id("vehicle"), Some("photo_vehicle"));
         assert_eq!(canonical_subject_id("vehicle"), Some("vehicle"));
         assert_eq!(
@@ -3272,14 +3495,20 @@ mod tests {
     }
 
     #[test]
-    fn siglip2_is_the_default_topic_model() {
+    fn base_is_the_default_topic_model_and_so400m_stays_selectable() {
         assert_eq!(DEFAULT_TOPIC_MODEL, TopicModelKind::Siglip2Base);
         assert_eq!(
             TopicModelKind::parse("siglip2-base"),
             Some(TopicModelKind::Siglip2Base)
         );
+        assert_eq!(
+            TopicModelKind::parse("siglip2-so400m14-384"),
+            Some(TopicModelKind::Siglip2So400m14_384)
+        );
         assert!(TopicModelKind::parse("tinyclip").is_none());
         assert!(TopicModelKind::parse("mobileclip-s0").is_none());
+        // The metadata fallback intentionally stays on the Base identity: it is
+        // only used when nothing is registered and no model was passed in.
         let metadata = default_topic_model_metadata();
         assert_eq!(metadata.name, SIGLIP2_MODEL_NAME);
         assert_eq!(metadata.version, SIGLIP2_MODEL_VERSION);

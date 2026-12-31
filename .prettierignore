@@ -8,6 +8,7 @@ src-tauri/gen/schemas
 package-lock.json
 src-tauri/Cargo.lock
 src-tauri/resources/models/**/*.json
+src-tauri/resources/models/**/*.onnx
 *.sqlite3
 lap
 target

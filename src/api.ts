@@ -1,4 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
@@ -10,6 +10,8 @@ import type {
   AssetPage,
   AssetQuery,
   AssetQueryV1,
+  CaptureMetadataField,
+  CaptureMetadataOption,
   BrowseNode,
   CollectionDeleteMode,
   CollectionDetail,
@@ -17,8 +19,11 @@ import type {
   CollectionSummary,
   ClassificationFieldDescriptor,
   CopyExportJobView,
+  CopyExportNamePreset,
+  CopyExportNamePreview,
   CopyExportPreflight,
   CopyExportReconcileDecision,
+  CopyExportRules,
   CopyExportRuntimeStatus,
   CopyExportStartResponse,
   CreateOrganizationPlanV2Request,
@@ -31,9 +36,11 @@ import type {
   GpuCapabilities,
   FolderSummary,
   LibrarySummary,
+  LibraryRelinkProgress,
   LocalSearchResponse,
   OrganizationIssue,
   OrganizationPlan,
+  OrganizationPlanScopeV2,
   OrganizationPlanSummaryV2,
   OrganizationPlanRequest,
   OrganizationPlanV2,
@@ -90,6 +97,18 @@ export async function chooseLibraryFolder(): Promise<string | null> {
   return typeof selection === "string" ? selection : null;
 }
 
+export async function chooseRelinkFolder(): Promise<string | null> {
+  const visual = await getVisualFixture();
+  if (visual) return `${visual.fixture.libraries[0].sourcePath}（新位置）`;
+  if (!desktopRuntime) return null;
+  const selection = await open({
+    directory: true,
+    multiple: false,
+    title: "选择图库的新目录",
+  });
+  return typeof selection === "string" ? selection : null;
+}
+
 export async function chooseOrganizationTargetFolder(): Promise<string | null> {
   if (!desktopRuntime) return null;
   const selection = await open({
@@ -112,6 +131,27 @@ export async function createOrganizationPlanV2(
 ): Promise<OrganizationPlanSummaryV2> {
   if (!desktopRuntime) throw new Error("整理预览仅在 PhotoOrganizer 桌面应用中可用。");
   return invoke<OrganizationPlanSummaryV2>("create_organization_plan_v2", { ...request });
+}
+
+export async function previewCopyExportNames(
+  scope: OrganizationPlanScopeV2,
+  rules: CopyExportRules,
+  limit = 3,
+): Promise<CopyExportNamePreview[]> {
+  if (!desktopRuntime) return [];
+  return invoke<CopyExportNamePreview[]>("preview_copy_export_names", { scope, rules, limit });
+}
+
+export async function listCopyExportNamePresets(): Promise<CopyExportNamePreset[]> {
+  if (!desktopRuntime) return [];
+  return invoke<CopyExportNamePreset[]>("list_copy_export_name_presets");
+}
+
+export async function saveCopyExportNamePresets(
+  presets: CopyExportNamePreset[],
+): Promise<CopyExportNamePreset[]> {
+  if (!desktopRuntime) return presets;
+  return invoke<CopyExportNamePreset[]>("save_copy_export_name_presets", { presets });
 }
 
 export async function readOrganizationPlanV2(
@@ -294,6 +334,11 @@ export async function discardOrganizationPlan(planId: string): Promise<void> {
   await invoke("discard_organization_plan", { planId });
 }
 
+export async function waitForCatalogReady(): Promise<void> {
+  if (!desktopRuntime) return;
+  await invoke<void>("wait_for_catalog_ready");
+}
+
 export async function fetchLibraries(): Promise<LibrarySummary[]> {
   const visual = await getVisualFixture();
   if (visual?.fixture.startupError) throw new Error(visual.fixture.startupError);
@@ -308,6 +353,7 @@ export async function fetchAssets(query: AssetQueryV1): Promise<AssetPage> {
   if (visual) {
     return visual.tools.fixtureAssetPage(visual.fixture, {
       sort: query.sort,
+      sortColor: query.sortColor,
       direction: query.direction,
       page: query.page,
       pageSize,
@@ -322,6 +368,34 @@ export async function fetchAssets(query: AssetQueryV1): Promise<AssetPage> {
   });
 }
 
+export async function fetchCaptureMetadataOptions(
+  query: AssetQueryV1,
+  field: CaptureMetadataField,
+): Promise<CaptureMetadataOption[]> {
+  const fullQuery = assetQueryFromV1({ ...query, page: 1, pageSize: 120 });
+  const visual = await getVisualFixture();
+  if (visual) return visual.tools.fixtureCaptureMetadataOptions(visual.fixture, fullQuery, field);
+  if (!desktopRuntime) return [];
+  return invoke<CaptureMetadataOption[]>("query_capture_metadata_options", {
+    query: fullQuery,
+    field,
+  });
+}
+
+export async function fetchMatchingAssetIds(query: AssetQueryV1): Promise<number[]> {
+  const visual = await getVisualFixture();
+  if (visual) return visual.tools.fixtureMatchingAssetIds(visual.fixture, assetQueryFromV1(query));
+  if (!desktopRuntime) return [];
+  return invoke<number[]>("query_matching_asset_ids", { query: assetQueryFromV1(query) });
+}
+
+export async function fetchSubjectCounts(query: AssetQueryV1): Promise<SemanticGroupSummary[]> {
+  const visual = await getVisualFixture();
+  if (visual) return visual.tools.fixtureSubjectCounts(visual.fixture, assetQueryFromV1(query));
+  if (!desktopRuntime) return [];
+  return invoke<SemanticGroupSummary[]>("query_subject_counts", { query: assetQueryFromV1(query) });
+}
+
 export async function fetchAssetMembership(
   query: AssetQuery,
   assetId: number,
@@ -330,12 +404,25 @@ export async function fetchAssetMembership(
   return invoke<AssetGridItem | null>("query_asset_membership", { query, assetId });
 }
 
+export async function fetchAssetPosition(
+  query: AssetQuery,
+  assetId: number,
+): Promise<number | null> {
+  if (!desktopRuntime) return null;
+  return invoke<number | null>("query_asset_position", { query, assetId });
+}
+
 export async function fetchAssetNeighbor(
   query: AssetQuery,
   assetId: number,
   direction: "next" | "previous",
 ): Promise<AssetGridItem | null> {
-  if (!desktopRuntime) return null;
+  if (!desktopRuntime) {
+    const visual = await getVisualFixture();
+    return visual
+      ? visual.tools.fixtureAssetNeighbor(visual.fixture, query, assetId, direction)
+      : null;
+  }
   return invoke<AssetGridItem | null>("query_asset_neighbor", { query, assetId, direction });
 }
 
@@ -389,6 +476,14 @@ export async function updateAssetRating(
 ): Promise<AssetDetail | null> {
   if (!desktopRuntime) return null;
   return invoke<AssetDetail>("update_asset_rating", { assetId, rating });
+}
+
+export async function applyBatchRating(
+  assetIds: number[],
+  change: { rating: number } | { delta: number },
+): Promise<void> {
+  if (!desktopRuntime) return;
+  return invoke<void>("apply_batch_rating", { assetIds, change });
 }
 
 export async function updateAssetColorLabel(
@@ -494,6 +589,27 @@ export async function removeLibrary(libraryId: number): Promise<boolean> {
   return invoke<boolean>("remove_library", { libraryId });
 }
 
+export async function relinkLibrary(
+  libraryId: number,
+  sourcePath: string,
+  expectedSourcePath: string,
+  onProgress: (progress: LibraryRelinkProgress) => void,
+): Promise<LibrarySummary> {
+  if (!desktopRuntime) throw new Error("更改图库地址仅在 PhotoOrganizer 桌面应用中可用。");
+  const progress = new Channel<LibraryRelinkProgress>();
+  progress.onmessage = onProgress;
+  try {
+    return await invoke<LibrarySummary>("relink_library", {
+      libraryId,
+      sourcePath,
+      expectedSourcePath,
+      progress,
+    });
+  } finally {
+    progress.onmessage = () => {};
+  }
+}
+
 export async function setLibraryParent(
   libraryId: number,
   parentLibraryId: number | null,
@@ -547,6 +663,8 @@ export async function fetchGpuCapabilities(): Promise<GpuCapabilities> {
       selectedAdapterIndex: null,
       dedicatedGpuAvailable: false,
       recommendedAnalysisBatchSize: 8,
+      highCapacityBatchCeiling: 0,
+      adapterMemory: null,
       directml: {
         id: "directml",
         state: "not_configured",

@@ -1,0 +1,1135 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>PhotoOrganizer · 专业工作台预览</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        --app: #1c1d1f;
+        --chrome: #242628;
+        --panel: #252729;
+        --panel-raised: #2c2e31;
+        --panel-inset: #1e2022;
+        --canvas: #181a1c;
+        --canvas-photo: #131517;
+        --line: #3a3d40;
+        --line-soft: #303336;
+        --text: #eff0f1;
+        --text-2: #c5c8ca;
+        --muted: #858b8e;
+        --quiet: #656b6e;
+        --accent: #a9c1cc;
+        --accent-strong: #d1e1e7;
+        --accent-surface: #344047;
+        --accent-line: #647d87;
+        --green: #83aa91;
+        --warning: #c5a877;
+        --control-height: 30px;
+        --control-radius: 7px;
+        --workspace-panel-gap: 10px;
+        --shadow: 0 8px 22px rgb(0 0 0 / 12%);
+      }
+
+      * { box-sizing: border-box; }
+      html, body { width: 100%; min-width: 980px; height: 100%; margin: 0; overflow: hidden; }
+      body { color: var(--text); background: var(--app); font-size: 13px; }
+      button, input, select { color: inherit; font: inherit; }
+      button { -webkit-tap-highlight-color: transparent; }
+      button:focus-visible, input:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+        outline: 2px solid #92b8c8;
+        outline-offset: 2px;
+      }
+      svg { display: block; }
+      .icon { width: 17px; height: 17px; flex: 0 0 auto; }
+
+      .app-shell {
+        display: grid;
+        width: 100%;
+        height: 100dvh;
+        min-height: 650px;
+        grid-template-columns: 56px minmax(0, 1fr);
+        grid-template-rows: 42px 44px minmax(0, 1fr);
+        background: var(--app);
+      }
+
+      .workspace-rail {
+        z-index: 4;
+        grid-column: 1;
+        grid-row: 1 / 4;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 7px;
+        min-height: 0;
+        padding: 8px 7px 10px;
+        background: transparent;
+        border-right: 1px solid #303336;
+      }
+      .rail-mark {
+        display: grid;
+        width: 35px;
+        height: 35px;
+        margin: 1px 0 11px;
+        place-items: center;
+        color: #c8d5da;
+        border: 1px solid #46545a;
+        border-radius: 9px;
+        background: #30383c;
+      }
+      .rail-mark svg { width: 22px; height: 22px; }
+      .rail-divider { width: 28px; height: 1px; margin: 3px 0 4px; background: #34383b; }
+      .rail-spacer { flex: 1; }
+      .rail-button {
+        position: relative;
+        display: grid;
+        width: 40px;
+        height: 40px;
+        flex: 0 0 auto;
+        place-items: center;
+        padding: 0;
+        color: #858b8f;
+        border: 1px solid transparent;
+        border-radius: 9px;
+        background: transparent;
+        cursor: pointer;
+        transition: background 130ms ease, color 130ms ease, border-color 130ms ease;
+      }
+      .rail-button:hover { color: #d8dcde; background: #292d30; }
+      .rail-button[aria-current="page"] {
+        color: var(--accent-strong);
+        border-color: #46545a;
+        background: #30383c;
+      }
+      .rail-button[aria-current="page"]::before {
+        position: absolute;
+        left: -8px;
+        width: 2px;
+        height: 19px;
+        border-radius: 2px;
+        background: #9bb5c0;
+        content: "";
+      }
+      .rail-button .icon { width: 19px; height: 19px; }
+
+      .appbar, .toolbar {
+        grid-column: 2;
+        display: flex;
+        min-width: 0;
+        align-items: center;
+      }
+      .appbar {
+        grid-row: 1;
+        gap: 11px;
+        padding: 0 15px 0 17px;
+        border-bottom: 1px solid #303336;
+        background: var(--chrome);
+      }
+      .app-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+      .app-name strong { color: var(--text); font-size: 13px; font-weight: 600; letter-spacing: .01em; }
+      .app-name .mini-mark { display: grid; width: 18px; height: 18px; place-items: center; color: var(--accent); }
+      .app-name .mini-mark svg { width: 18px; height: 18px; }
+      .bar-divider { width: 1px; height: 19px; flex: 0 0 auto; background: #3b3e41; }
+      .breadcrumb { display: flex; min-width: 0; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+      .breadcrumb strong { overflow: hidden; color: var(--text-2); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+      .breadcrumb .icon { width: 13px; height: 13px; color: #666d70; }
+      .bar-meta { display: flex; align-items: center; gap: 7px; margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+      .status-light { width: 6px; height: 6px; border-radius: 50%; background: #83a88f; box-shadow: 0 0 0 3px rgb(131 168 143 / 10%); }
+      .bar-meta b { color: #c2c7c9; font-weight: 500; }
+      .bar-meta .vertical-rule { width: 1px; height: 14px; margin: 0 4px; background: #3a3d40; }
+
+      .toolbar {
+        grid-row: 2;
+        gap: 9px;
+        padding: 0 12px 0 14px;
+        border-bottom: 1px solid #35383b;
+        background: #282a2c;
+      }
+      .toolbar-group { display: flex; min-width: 0; align-items: center; gap: 5px; }
+      .toolbar .spacer { flex: 1; }
+      .control {
+        display: inline-flex;
+        height: var(--control-height);
+        flex: 0 0 auto;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 0 9px;
+        color: #bbc0c2;
+        border: 1px solid #3d4144;
+        border-radius: var(--control-radius);
+        background: #2d3032;
+        line-height: 1;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+      }
+      .control:hover { color: var(--text); border-color: #53595c; background: #34383a; }
+      .control:active { background: #25282a; }
+      .control .icon { width: 15px; height: 15px; }
+      .control.icon-only { width: var(--control-height); padding: 0; }
+      .control.quiet { color: #a3a9ab; border-color: transparent; background: transparent; }
+      .control.quiet:hover { border-color: #414649; background: #303437; }
+      .control.primary {
+        color: #182024;
+        border-color: #a9c1cc;
+        background: #a9c1cc;
+        font-weight: 600;
+      }
+      .control.primary:hover { color: #11181c; border-color: #c3d7df; background: #c3d7df; }
+      .control.selected { color: #d6e3e8; border-color: #4c5e66; background: #37434a; }
+      .control .shortcut { color: inherit; opacity: .63; font-size: 10px; }
+      .search-box {
+        display: flex;
+        width: clamp(150px, 16vw, 215px);
+        height: var(--control-height);
+        align-items: center;
+        gap: 7px;
+        padding: 0 9px;
+        color: #858d90;
+        border: 1px solid #393d40;
+        border-radius: var(--control-radius);
+        background: #202224;
+      }
+      .search-box .icon { width: 15px; height: 15px; }
+      .search-box input { width: 100%; min-width: 0; padding: 0; color: var(--text); border: 0; outline: 0; background: transparent; font-size: 12px; }
+      .search-box input::placeholder { color: #737a7d; }
+      .search-box input:focus-visible { outline: 0; }
+      .control-select {
+        height: var(--control-height);
+        padding: 0 25px 0 9px;
+        color: #b8bec0;
+        border: 1px solid #3d4144;
+        border-radius: var(--control-radius);
+        background: #2d3032;
+        font-size: 11px;
+        cursor: pointer;
+      }
+      .segmented { display: flex; height: 30px; align-items: center; gap: 2px; padding: 2px; border: 1px solid #3a3e41; border-radius: 8px; background: #202224; }
+      .segmented .control { width: 28px; height: 24px; border-color: transparent; border-radius: 5px; background: transparent; }
+      .segmented .control.selected { color: #dbe6ea; border-color: transparent; background: #3a454b; }
+      .segmented .control .icon { width: 15px; height: 15px; }
+
+      .workspace {
+        position: relative;
+        grid-column: 2;
+        grid-row: 3;
+        display: grid;
+        min-width: 0;
+        min-height: 0;
+        grid-template-columns: 244px minmax(0, 1fr) 256px;
+        gap: var(--workspace-panel-gap);
+        padding: 10px;
+        background: var(--app);
+      }
+      .left-panel, .inspector {
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+        border: 1px solid #34383b;
+        border-radius: 11px;
+        background: var(--panel);
+      }
+      .left-panel { display: grid; grid-template-rows: minmax(0, 1fr) 7px minmax(0, 2fr); gap: 0; border-color: transparent; border-radius: 0; background: transparent; }
+      .sidebar-module { display: flex; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid #34383b; border-radius: 11px; background: var(--panel); }
+      .module-heading, .inspector-heading {
+        display: flex;
+        height: 39px;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 8px;
+        padding: 0 11px;
+        border-bottom: 1px solid #34383b;
+      }
+      .module-heading strong, .inspector-heading strong { color: #dce0e1; font-size: 12px; font-weight: 600; }
+      .module-heading .count, .inspector-heading .count { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+      .module-heading .control { width: 25px; height: 25px; gap: 0; padding: 0; color: #9da5a8; border-color: transparent; background: transparent; }
+      .module-heading .control:hover { color: var(--text); border-color: #454a4d; background: #303336; }
+      .module-heading .control .icon { width: 15px; height: 15px; }
+      .module-content { min-height: 0; overflow: auto; scrollbar-color: #484d50 transparent; scrollbar-width: thin; }
+      .library-tree { padding: 8px 7px 9px; }
+      .tree-label { padding: 2px 6px 5px; color: #777e81; font-size: 10px; letter-spacing: .04em; }
+      .tree-row {
+        display: flex;
+        width: 100%;
+        height: 30px;
+        align-items: center;
+        gap: 8px;
+        padding: 0 8px;
+        color: #adb3b5;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+      }
+      .tree-row:hover { color: #d5d9da; background: #2e3133; }
+      .tree-row.active { color: #dce5e8; border-color: #424d52; background: #333c40; }
+      .tree-row .icon { width: 15px; height: 15px; color: #899397; }
+      .tree-row.active .icon { color: #b4cbd4; }
+      .tree-row .row-name { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
+      .tree-row .row-count { color: #747c7f; font-size: 10px; font-variant-numeric: tabular-nums; }
+      .tree-indent { margin-left: 13px; }
+      .tree-indent .tree-row { height: 28px; }
+      .tree-row .chevron { width: 12px; height: 12px; margin-left: -3px; color: #727a7d; }
+
+      .splitter { position: relative; cursor: row-resize; }
+      .splitter::after { position: absolute; top: 3px; right: 7px; left: 7px; height: 1px; background: #373a3d; content: ""; }
+      .filter-module .module-heading { border-bottom: 0; }
+      .filter-content { padding: 0 11px 12px; }
+      .filter-section { padding: 7px 0 9px; border-top: 1px solid #34383a; }
+      .filter-section:first-child { padding-top: 1px; border-top: 0; }
+      .filter-section-title { display: flex; align-items: center; margin-bottom: 7px; color: #cbd0d1; font-size: 11px; font-weight: 600; }
+      .filter-section-title .reset { margin-left: auto; color: #7d8689; font-size: 10px; font-weight: 400; cursor: pointer; }
+      .wheel-layout { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: center; gap: 10px; }
+      .color-wheel {
+        position: relative;
+        width: 84px;
+        height: 84px;
+        margin: 0 auto;
+        border-radius: 50%;
+        background: conic-gradient(from -18deg, #d66e65, #d9a464 15%, #cfca70 28%, #82a878 43%, #73a9aa 57%, #7898c4 71%, #967bb4 85%, #c97484 96%, #d66e65);
+        -webkit-mask: radial-gradient(circle, transparent 0 55%, #000 57% 100%);
+        mask: radial-gradient(circle, transparent 0 55%, #000 57% 100%);
+      }
+      .color-wheel::after { position: absolute; inset: 18px; border: 1px solid #42484a; border-radius: 50%; content: ""; -webkit-mask: none; mask: none; }
+      .wheel-marker { position: absolute; top: 15px; right: 19px; width: 7px; height: 7px; border: 1.5px solid #d5e1e4; border-radius: 50%; background: #4e7077; box-shadow: 0 0 0 2px #242729; }
+      .wheel-label { position: absolute; bottom: 27px; left: 0; width: 100%; color: #9da6a8; font-size: 9px; text-align: center; }
+      .wheel-copy { display: grid; gap: 9px; }
+      .tiny-stat { display: flex; align-items: baseline; justify-content: space-between; gap: 7px; color: #879093; font-size: 10px; }
+      .tiny-stat strong { color: #d0d5d6; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
+      .slider-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) 30px; align-items: center; gap: 7px; margin-top: 8px; color: #91999b; font-size: 10px; }
+      .slider-row output { color: #c4cacc; text-align: right; font-size: 10px; font-variant-numeric: tabular-nums; }
+      input[type="range"] { width: 100%; height: 3px; margin: 0; accent-color: #91aab4; }
+      .filter-list { display: grid; gap: 3px; }
+      .filter-row {
+        display: flex;
+        width: 100%;
+        height: 25px;
+        align-items: center;
+        gap: 7px;
+        padding: 0 7px;
+        color: #a9afb1;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+      }
+      .filter-row:hover { background: #2d3032; }
+      .filter-row[aria-pressed="true"] { color: #d7dfe1; border-color: #3f494d; background: #323a3e; }
+      .filter-row .icon { width: 14px; height: 14px; color: #858d90; }
+      .filter-row .filter-name { flex: 1; }
+      .filter-row .filter-count { min-width: 25px; color: #7d8588; font-size: 10px; text-align: right; font-variant-numeric: tabular-nums; }
+      .filter-color-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dot, #88999c); }
+      .tone-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+      .tone-choice { display: grid; min-height: 24px; place-items: center; padding: 0 4px; color: #8e9698; border: 1px solid #383c3f; border-radius: 6px; background: #292c2e; font-size: 10px; cursor: pointer; }
+      .tone-choice:hover, .tone-choice.active { color: #d4dbdd; border-color: #4a555a; background: #343d41; }
+      .filter-footnote { margin: 7px 0 0; color: #727a7d; font-size: 10px; line-height: 1.45; }
+
+      #stage { display: block; min-width: 0; min-height: 0; overflow: hidden; }
+      .stage-view { display: none; width: 100%; height: 100%; min-width: 0; min-height: 0; }
+      .stage-view.active { display: flex; flex-direction: column; }
+      #galleryView { overflow: hidden; }
+      .results-toolbar {
+        display: flex;
+        min-height: 38px;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 9px;
+        padding: 0 2px 7px;
+      }
+      .results-title { display: flex; min-width: 0; align-items: baseline; gap: 8px; }
+      .results-title strong { color: #e2e5e6; font-size: 12px; font-weight: 600; white-space: nowrap; }
+      .results-title span { color: #868e91; font-size: 11px; white-space: nowrap; }
+      .results-divider { width: 1px; height: 16px; flex: 0 0 auto; background: #383c3e; }
+      .result-chip {
+        display: inline-flex;
+        height: 24px;
+        align-items: center;
+        gap: 5px;
+        padding: 0 7px;
+        color: #aab1b3;
+        border: 1px solid #3b4143;
+        border-radius: 6px;
+        background: #272a2c;
+        font-size: 10px;
+        white-space: nowrap;
+      }
+      .result-chip .icon { width: 12px; height: 12px; color: #a9c1cc; }
+      .result-spacer { flex: 1; }
+      .results-toolbar .control { height: 27px; font-size: 11px; }
+      .results-toolbar .control.icon-only { width: 27px; }
+      .photo-grid {
+        display: grid;
+        min-height: 0;
+        flex: 1;
+        align-content: start;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 12px 11px;
+        overflow: auto;
+        padding: 2px 2px 13px;
+        scrollbar-color: #4a4f52 transparent;
+        scrollbar-width: thin;
+      }
+      .photo-card {
+        position: relative;
+        min-width: 0;
+        padding: 0;
+        color: var(--text);
+        border: 1px solid transparent;
+        border-radius: 9px;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+        outline: 0;
+      }
+      .photo-card:hover { background: #242729; }
+      .photo-card.is-active { border-color: #79919b; background: #282d30; }
+      .photo-card.is-selected .photo-frame::after { position: absolute; inset: 0; border: 1px solid rgb(174 199 208 / 44%); border-radius: 7px; pointer-events: none; content: ""; }
+      .photo-frame {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 1.48;
+        overflow: hidden;
+        border: 1px solid #383c3e;
+        border-radius: 7px;
+        background: #202325;
+      }
+      .photo-frame img { display: block; width: 100%; height: 100%; object-fit: cover; background: #222528; }
+      .photo-frame::before {
+        position: absolute;
+        z-index: 0;
+        inset: 0;
+        background: linear-gradient(115deg, #282d30 0%, #212527 52%, #2c3031 100%);
+        content: "";
+      }
+      .photo-frame img { position: relative; z-index: 1; }
+      .photo-frame img:not([src]) { display: none; }
+      .selection-toggle {
+        position: absolute;
+        z-index: 2;
+        top: 7px;
+        left: 7px;
+        display: grid;
+        width: 19px;
+        height: 19px;
+        place-items: center;
+        padding: 0;
+        color: #dce4e6;
+        border: 1px solid rgb(220 227 229 / 78%);
+        border-radius: 6px;
+        background: rgb(25 29 31 / 64%);
+        opacity: 0;
+        cursor: pointer;
+        transition: opacity 100ms ease, background 100ms ease;
+      }
+      .photo-card:hover .selection-toggle, .photo-card.is-selected .selection-toggle, .selection-toggle:focus-visible { opacity: 1; }
+      .photo-card.is-selected .selection-toggle { color: #1b2428; border-color: #b0c8d1; background: #b0c8d1; }
+      .selection-toggle .icon { width: 13px; height: 13px; }
+      .rating-badge {
+        position: absolute;
+        z-index: 2;
+        top: 7px;
+        right: 7px;
+        display: flex;
+        height: 20px;
+        align-items: center;
+        gap: 4px;
+        padding: 0 6px;
+        color: #e0d8b6;
+        border: 1px solid rgb(215 202 154 / 28%);
+        border-radius: 5px;
+        background: rgb(27 29 30 / 72%);
+        font-size: 10px;
+      }
+      .rating-badge .icon { width: 11px; height: 11px; fill: #cfb875; stroke: #cfb875; }
+      .card-meta { padding: 7px 5px 3px; }
+      .file-name { display: block; overflow: hidden; color: #d9ddde; font-size: 11px; font-weight: 500; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+      .file-subline { display: flex; min-width: 0; align-items: center; gap: 6px; margin-top: 3px; color: #7f878a; font-size: 10px; font-variant-numeric: tabular-nums; }
+      .file-subline time { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
+      .palette-dots { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
+      .palette-dots i { width: 7px; height: 7px; border: 1px solid rgb(255 255 255 / 13%); border-radius: 50%; background: var(--dot); }
+      .selection-count { color: #aebec4; font-size: 10px; white-space: nowrap; }
+      .empty-search { display: none; grid-column: 1 / -1; align-self: center; padding: 60px 20px; color: var(--muted); text-align: center; }
+
+      .inspector { display: flex; flex-direction: column; background: #252729; }
+      .inspector-heading { height: 39px; }
+      .inspector-heading .icon { width: 15px; height: 15px; color: #9ca7aa; }
+      .inspector-scroll { min-height: 0; flex: 1; overflow: auto; padding: 11px 12px 13px; scrollbar-color: #484d50 transparent; scrollbar-width: thin; }
+      .inspector-file { margin: 0; overflow: hidden; color: #e1e5e6; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+      .inspector-path { margin-top: 4px; overflow: hidden; color: #81898c; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+      .inspector-kicker { display: flex; align-items: center; gap: 6px; margin-top: 9px; color: #9da5a7; font-size: 10px; }
+      .inspector-kicker .status-light { width: 5px; height: 5px; box-shadow: none; }
+      .inspector-segment { margin-top: 11px; padding-top: 9px; border-top: 1px solid #383c3e; }
+      .segment-title { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; color: #b9c0c2; font-size: 10px; font-weight: 600; letter-spacing: .025em; }
+      .segment-title .trailing { margin-left: auto; color: #747d80; font-size: 9px; font-weight: 400; letter-spacing: 0; }
+      .file-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+      .fact { min-width: 0; }
+      .fact dt { margin: 0 0 2px; color: #747d80; font-size: 9px; }
+      .fact dd { margin: 0; overflow: hidden; color: #c5cbcd; font-size: 10px; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+      .histogram-wrap { height: 72px; overflow: hidden; border: 1px solid #373b3e; border-radius: 6px; background: #202224; }
+      .histogram-wrap svg { width: 100%; height: 100%; }
+      .histogram-legend { display: flex; align-items: center; gap: 11px; margin-top: 6px; color: #80888b; font-size: 9px; }
+      .legend-item { display: inline-flex; align-items: center; gap: 4px; }
+      .legend-item i { width: 6px; height: 6px; border-radius: 50%; background: var(--legend); }
+      .camera-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 10px; }
+      .camera-item { min-width: 0; }
+      .camera-item span { display: block; margin-bottom: 2px; color: #747d80; font-size: 9px; }
+      .camera-item strong { display: block; overflow: hidden; color: #cbd0d1; font-size: 10px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+      .analysis-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+      .metric { min-width: 0; padding: 6px 5px; border-radius: 5px; background: #2a2d2f; text-align: center; }
+      .metric span { display: block; color: #7d8588; font-size: 9px; }
+      .metric strong { display: block; margin-top: 2px; color: #c4ccce; font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; }
+      .manual-marks { display: flex; align-items: center; gap: 7px; }
+      .manual-stars { display: flex; gap: 2px; color: #c7ad6e; }
+      .manual-stars .icon { width: 12px; height: 12px; fill: #c7ad6e; stroke: #c7ad6e; }
+      .mark-divider { width: 1px; height: 15px; background: #424648; }
+      .label-swatches { display: flex; align-items: center; gap: 5px; }
+      .label-swatches i { width: 11px; height: 11px; border: 1px solid rgb(255 255 255 / 18%); border-radius: 50%; background: var(--swatch); }
+      .manual-mark-note { margin-left: auto; color: #798184; font-size: 9px; }
+
+      #singleView { background: transparent; }
+      .viewer-heading {
+        display: flex;
+        height: 38px;
+        flex: 0 0 auto;
+        align-items: center;
+        gap: 8px;
+        padding: 0 3px 7px;
+      }
+      .viewer-heading strong { overflow: hidden; color: #dce1e2; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+      .viewer-heading .viewer-counter { color: #858d90; font-size: 10px; font-variant-numeric: tabular-nums; }
+      .viewer-heading .spacer { flex: 1; }
+      .viewer-canvas {
+        position: relative;
+        display: flex;
+        min-height: 0;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+        border: 1px solid #2d3133;
+        border-radius: 9px;
+        background: var(--canvas-photo);
+      }
+      .viewer-image {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        background: #141618;
+        cursor: zoom-in;
+      }
+      .viewer-image.zoomed { object-fit: cover; cursor: zoom-out; }
+      .viewer-overlay {
+        position: absolute;
+        right: 12px;
+        bottom: 10px;
+        left: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        color: rgb(224 229 230 / 75%);
+        font-size: 10px;
+        pointer-events: none;
+        text-shadow: 0 1px 3px #000;
+      }
+      .viewer-overlay span { padding: 4px 6px; border-radius: 4px; background: rgb(18 20 21 / 48%); }
+      .filmstrip-shell { display: flex; height: 102px; flex: 0 0 auto; align-items: center; justify-content: center; overflow: hidden; padding: 8px 0 0; }
+      .filmstrip {
+        display: flex;
+        max-width: min(100%, 930px);
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        overflow: auto hidden;
+        padding: 5px 6px 7px;
+        scrollbar-width: none;
+      }
+      .filmstrip::-webkit-scrollbar { display: none; }
+      .film-thumb {
+        position: relative;
+        width: 91px;
+        height: 61px;
+        flex: 0 0 auto;
+        overflow: hidden;
+        padding: 0;
+        border: 1px solid #3a3e40;
+        border-radius: 5px;
+        background: #242729;
+        cursor: pointer;
+      }
+      .film-thumb:hover { border-color: #78888e; }
+      .film-thumb.active { border: 2px solid #a9c1cc; }
+      .film-thumb.selected::after { position: absolute; right: 4px; bottom: 4px; width: 5px; height: 5px; border: 1px solid #d8e4e7; border-radius: 50%; background: #a9c1cc; content: ""; }
+      .film-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+      #exportView { display: none; min-width: 0; min-height: 0; grid-column: 1 / -1; grid-row: 1; }
+      .workspace.export-mode { grid-template-columns: minmax(0, 1fr); }
+      .workspace.export-mode #sidebar, .workspace.export-mode #stage, .workspace.export-mode #inspector { display: none; }
+      .workspace.export-mode #exportView { display: grid; }
+      .export-layout { display: grid; min-width: 0; min-height: 0; grid-template-columns: minmax(290px, .76fr) minmax(0, 1.24fr); gap: 10px; padding-bottom: 68px; }
+      .export-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid #34383b; border-radius: 11px; background: var(--panel); }
+      .export-panel-heading { display: flex; min-height: 43px; flex: 0 0 auto; align-items: center; gap: 8px; padding: 0 13px; border-bottom: 1px solid #363a3c; }
+      .export-panel-heading .icon { width: 16px; height: 16px; color: #a7b7bd; }
+      .export-panel-heading strong { color: #e0e4e5; font-size: 12px; font-weight: 600; }
+      .export-panel-heading span { margin-left: auto; color: #80888b; font-size: 10px; }
+      .export-config { min-height: 0; overflow: auto; padding: 13px 15px 16px; }
+      .form-group { margin-bottom: 14px; }
+      .form-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; color: #b9c0c2; font-size: 11px; }
+      .form-label small { color: #737c7f; font-size: 10px; }
+      .form-input, .form-select {
+        width: 100%;
+        height: 32px;
+        padding: 0 9px;
+        color: #c8cdcf;
+        border: 1px solid #414649;
+        border-radius: 7px;
+        background: #202224;
+        font-size: 11px;
+      }
+      .form-input.path { display: flex; align-items: center; gap: 8px; }
+      .form-input.path .icon { width: 14px; height: 14px; color: #879398; }
+      .form-input.path span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .form-input.folder-name { display: flex; align-items: center; gap: 7px; }
+      .form-input.folder-name input { width: 100%; min-width: 0; color: #e0e4e5; border: 0; outline: 0; background: transparent; font-size: 11px; }
+      .form-hint { margin-top: 5px; color: #788083; font-size: 10px; }
+      .radio-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+      .radio-option {
+        display: flex;
+        min-height: 55px;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 9px;
+        color: #9da5a7;
+        border: 1px solid #3c4143;
+        border-radius: 7px;
+        background: #292c2e;
+        text-align: left;
+        cursor: pointer;
+      }
+      .radio-option.selected { color: #d4dde0; border-color: #617881; background: #313b40; }
+      .radio-option .radio-dot { width: 12px; height: 12px; flex: 0 0 auto; margin-top: 1px; border: 1px solid #717b7e; border-radius: 50%; }
+      .radio-option.selected .radio-dot { border: 4px solid #a9c1cc; }
+      .radio-option strong { display: block; color: #ccd1d2; font-size: 10px; font-weight: 600; }
+      .radio-option small { display: block; margin-top: 4px; color: #838c8f; font-size: 9px; line-height: 1.35; }
+      .export-safe-note { display: flex; align-items: flex-start; gap: 8px; margin-top: 3px; padding: 9px 10px; color: #a3abae; border: 1px solid #3a4143; border-radius: 7px; background: #282c2e; font-size: 10px; line-height: 1.45; }
+      .export-safe-note .icon { width: 15px; height: 15px; flex: 0 0 auto; color: #9ab0b8; }
+      .export-list { display: flex; min-height: 0; flex: 1; flex-direction: column; }
+      .file-list-header, .export-file-row { display: grid; grid-template-columns: minmax(150px, .85fr) minmax(190px, 1.15fr) 76px; align-items: center; gap: 10px; }
+      .file-list-header { min-height: 30px; flex: 0 0 auto; padding: 0 13px; color: #81898c; border-bottom: 1px solid #393d40; font-size: 10px; }
+      .export-file-rows { min-height: 0; flex: 1; overflow: auto; padding: 4px 0 8px; scrollbar-color: #484d50 transparent; scrollbar-width: thin; }
+      .export-file-row { min-height: 43px; padding: 0 13px; border-bottom: 1px solid #303436; }
+      .export-file-row:last-child { border-bottom: 0; }
+      .export-file-name { display: flex; min-width: 0; align-items: center; gap: 8px; color: #cbd0d1; font-size: 10px; }
+      .export-file-name .file-icon { display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; color: #95a5aa; border: 1px solid #3c4244; border-radius: 6px; background: #2b2e30; }
+      .export-file-name .file-icon .icon { width: 14px; height: 14px; }
+      .export-file-name .name-copy { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .export-file-path { overflow-wrap: anywhere; color: #8d9699; font-size: 10px; line-height: 1.35; }
+      .export-file-size { color: #929a9c; font-size: 10px; text-align: right; font-variant-numeric: tabular-nums; }
+      .export-footer {
+        position: absolute;
+        right: 10px;
+        bottom: 10px;
+        left: 10px;
+        display: flex;
+        height: 52px;
+        align-items: center;
+        gap: 12px;
+        padding: 0 14px;
+        border: 1px solid #3b3f42;
+        border-radius: 9px;
+        background: #292c2e;
+        box-shadow: var(--shadow);
+      }
+      .footer-status { display: flex; min-width: 0; align-items: center; gap: 8px; color: #aeb5b7; font-size: 11px; }
+      .footer-status .icon { width: 16px; height: 16px; color: #9db3bc; }
+      .footer-status strong { color: #d6dcdd; font-weight: 600; }
+      .footer-destination { overflow: hidden; flex: 1; color: #7f898c; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+      .footer-actions { display: flex; align-items: center; gap: 7px; }
+      .footer-actions .control { min-width: 104px; }
+      .toast {
+        position: fixed;
+        z-index: 8;
+        right: 24px;
+        bottom: 24px;
+        max-width: min(460px, calc(100vw - 40px));
+        padding: 10px 13px;
+        color: #d6dfe1;
+        border: 1px solid #4b5c62;
+        border-radius: 8px;
+        background: #303a3e;
+        box-shadow: var(--shadow);
+        opacity: 0;
+        pointer-events: none;
+        transform: translateY(6px);
+        transition: opacity 150ms ease, transform 150ms ease;
+      }
+      .toast.visible { opacity: 1; transform: translateY(0); }
+      .keyboard-hint { position: fixed; right: 13px; bottom: 9px; color: #70787b; font-size: 9px; pointer-events: none; }
+      .workspace.export-mode ~ .keyboard-hint { display: none; }
+
+      .workspace.chrome-hidden { grid-template-columns: minmax(0, 1fr); }
+      .workspace.chrome-hidden #sidebar, .workspace.chrome-hidden #inspector { display: none; }
+      .workspace.chrome-hidden #stage { grid-column: 1; }
+      .workspace.chrome-hidden #exportView { grid-column: 1; }
+
+      @media (max-width: 1320px) {
+        .workspace { grid-template-columns: 218px minmax(0, 1fr) 222px; }
+        .photo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        .inspector-scroll { padding-right: 10px; padding-left: 10px; }
+      }
+      @media (max-width: 1080px) {
+        html, body { min-width: 900px; }
+        .workspace { grid-template-columns: 194px minmax(0, 1fr) 202px; gap: 7px; padding: 8px; }
+        .photo-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px 7px; }
+        .toolbar { gap: 5px; padding-right: 8px; padding-left: 9px; }
+        .toolbar .control .label { display: none; }
+        .toolbar .control { gap: 4px; padding-right: 7px; padding-left: 7px; }
+        .search-box { width: 146px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+      <symbol id="i-aperture" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m10.2 3.8 2.6 5.1M20 8.2l-5.7 1.4m4.4 8.4-4.2-4.1m-8.6 6.3 1.4-5.7M4 7.5l4.1 4.2"/></symbol>
+      <symbol id="i-library" viewBox="0 0 24 24"><path d="M4 7.5h6.1l2 2H20v9.1a1.7 1.7 0 0 1-1.7 1.7H5.7A1.7 1.7 0 0 1 4 18.6z"/><path d="M4 10V6.2a1.7 1.7 0 0 1 1.7-1.7h4.6l2 2H19"/></symbol>
+      <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10m-7 6h4"/><circle cx="8" cy="6" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="12" cy="18" r="1.5"/></symbol>
+      <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><circle cx="9" cy="9" r="1.5"/><path d="m5 17 4.5-4.5 3 3 2-2 4.5 4.5"/></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V3m-4.5 4.5L12 3l4.5 4.5M4 14.5v4A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5v-4"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z"/><path d="m19.2 13.4 1.1 1.8-1.8 3.1-2.1-.1a7.7 7.7 0 0 1-1.7 1l-.9 1.8h-3.6l-.9-1.8a7.7 7.7 0 0 1-1.7-1l-2.1.1-1.8-3.1 1.1-1.8a7.4 7.4 0 0 1 0-2.8l-1.1-1.8 1.8-3.1 2.1.1a7.7 7.7 0 0 1 1.7-1L10.2 3h3.6l.9 1.8a7.7 7.7 0 0 1 1.7 1l2.1-.1 1.8 3.1-1.1 1.8a7.4 7.4 0 0 1 0 2.8Z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.7"/><path d="M12 2.5v2m0 15v2M21.5 12h-2m-15 0h-2m16.2-6.7-1.4 1.4M6.7 17.3l-1.4 1.4m13.4 0-1.4-1.4M6.7 6.7 5.3 5.3"/></symbol>
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.3"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.3"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.3"/></symbol>
+      <symbol id="i-single" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="m5 17 4.5-4.5 3 3 2-2 4.5 4.5"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+      <symbol id="i-sort" viewBox="0 0 24 24"><path d="M8 5h12M8 12h9M8 19h5M4 4v16m0 0-2.5-2.5M4 20l2.5-2.5"/></symbol>
+      <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.2 4.2L19 7"/></symbol>
+      <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.6 6.2.9-4.5 4.4 1.1 6.2-5.5-2.9-5.5 2.9 1.1-6.2L3 9.5l6.2-.9L12 3Z"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5h6.2l2 2h8.8v8.7a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M3.5 10V6.2a1.7 1.7 0 0 1 1.7-1.7h4.5l2 2H19"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4.7-2.8 8.1-7 10-4.2-1.9-7-5.3-7-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.3 2"/></symbol>
+      <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-8A1.5 1.5 0 0 1 4 8Z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+      <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+      <symbol id="i-zoom" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5M10.5 7.5v6m-3-3h6"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".8"/><circle cx="4.5" cy="12" r=".8"/><circle cx="4.5" cy="18" r=".8"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></symbol>
+    </svg>
+
+    <div class="app-shell">
+      <nav class="workspace-rail" aria-label="工作区">
+        <div class="rail-mark" title="PhotoOrganizer"><svg class="icon" aria-hidden="true"><use href="#i-aperture" /></svg></div>
+        <button class="rail-button" data-screen="gallery" aria-label="图库，快捷键 1" title="图库 · 1" aria-current="page"><svg class="icon"><use href="#i-library" /></svg></button>
+        <button class="rail-button" data-screen="single" aria-label="单图预览，快捷键 2" title="单图预览 · 2"><svg class="icon"><use href="#i-image" /></svg></button>
+        <button class="rail-button" data-screen="export" aria-label="导出，快捷键 3" title="导出 · 3"><svg class="icon"><use href="#i-export" /></svg></button>
+        <div class="rail-spacer"></div>
+        <div class="rail-divider"></div>
+        <button class="rail-button" data-toast="这是一个离线设计预览。" aria-label="设置" title="设置"><svg class="icon"><use href="#i-settings" /></svg></button>
+      </nav>
+
+      <header class="appbar">
+        <div class="app-name"><span class="mini-mark"><svg><use href="#i-aperture" /></svg></span><strong>PhotoOrganizer</strong></div>
+        <span class="bar-divider"></span>
+        <div class="breadcrumb"><span>本地图库</span><svg class="icon"><use href="#i-chevron" /></svg><strong id="currentCollection">西北春日 · 2026</strong></div>
+        <div class="bar-meta"><span class="status-light"></span><b>本地图库已就绪</b><span class="vertical-rule"></span><span>索引已更新</span><span>·</span><span>刚刚</span></div>
+      </header>
+
+      <div class="toolbar" aria-label="图库工具栏">
+        <div class="toolbar-group">
+          <button class="control quiet icon-only" data-toast="上一组图库" aria-label="上一组图库" title="上一组图库"><svg class="icon" style="transform:rotate(180deg)"><use href="#i-next" /></svg></button>
+          <button class="control quiet" data-toast="本地图库：西北春日 · 2026" title="当前图库"><svg class="icon"><use href="#i-folder" /></svg><span class="label">西北春日 · 2026</span><svg class="icon"><use href="#i-down" /></svg></button>
+          <span class="bar-divider"></span>
+          <span class="selection-count" id="selectionSummary">已选 3 张</span>
+        </div>
+        <span class="spacer"></span>
+        <div class="toolbar-group">
+          <div class="search-box"><svg class="icon"><use href="#i-search" /></svg><input id="searchInput" type="search" placeholder="搜索文件名" aria-label="搜索文件名" /></div>
+          <select class="control-select" id="sortSelect" aria-label="排序方式"><option value="capture">拍摄时间</option><option value="name">文件名</option><option value="size">文件大小</option></select>
+          <div class="segmented" role="group" aria-label="视图"><button class="control selected" data-screen="gallery" aria-label="网格视图" title="网格 · 1"><svg class="icon"><use href="#i-grid" /></svg></button><button class="control" data-screen="single" aria-label="单图视图" title="单图 · 2"><svg class="icon"><use href="#i-single" /></svg></button></div>
+          <button class="control quiet icon-only" data-toast="筛选已在左侧打开。" aria-label="筛选" title="筛选"><svg class="icon"><use href="#i-filter" /></svg></button>
+          <button class="control primary" data-toast="图库已准备好进行本地分析。"><svg class="icon"><use href="#i-aperture" /></svg><span class="label">开始分析</span></button>
+        </div>
+      </div>
+
+      <div class="workspace" id="workspace">
+        <aside class="left-panel" id="sidebar" aria-label="图库和筛选">
+          <section class="sidebar-module library-module">
+            <div class="module-heading"><strong>图库</strong><span class="count">12 张照片</span><button class="control" data-toast="选择一个本地文件夹以添加图库。" aria-label="导入图库" title="导入图库"><svg class="icon"><use href="#i-plus" /></svg></button></div>
+            <div class="module-content library-tree">
+              <div class="tree-label">浏览</div>
+              <button class="tree-row active" data-library="西北春日 · 2026"><svg class="icon"><use href="#i-library" /></svg><span class="row-name">西北春日 · 2026</span><span class="row-count">12</span></button>
+              <div class="tree-indent">
+                <button class="tree-row" data-library="全部照片"><svg class="icon"><use href="#i-image" /></svg><span class="row-name">全部照片</span><span class="row-count">12</span></button>
+                <button class="tree-row" data-library="已标记"><svg class="icon"><use href="#i-star" /></svg><span class="row-name">已标记</span><span class="row-count">3</span></button>
+              </div>
+              <div class="tree-label" style="margin-top:7px">收藏夹</div>
+              <button class="tree-row" data-library="精选作品"><svg class="icon"><use href="#i-folder" /></svg><span class="row-name">精选作品</span><span class="row-count">6</span></button>
+              <button class="tree-row" data-library="待整理"><svg class="icon"><use href="#i-folder" /></svg><span class="row-name">待整理</span><span class="row-count">4</span></button>
+            </div>
+          </section>
+          <div class="splitter" role="separator" aria-label="调整图库和筛选区域高度" tabindex="0"></div>
+          <section class="sidebar-module filter-module">
+            <div class="module-heading"><strong>筛选</strong><span class="count">全部照片</span><button class="control" data-toast="已清除当前筛选。" aria-label="清除筛选" title="清除筛选"><svg class="icon"><use href="#i-close" /></svg></button></div>
+            <div class="module-content filter-content">
+              <section class="filter-section">
+                <div class="filter-section-title">影调与颜色<span class="reset" data-toast="影调和颜色筛选已重置。">重置</span></div>
+                <div class="wheel-layout">
+                  <div class="color-wheel" role="img" aria-label="色相范围：蓝青色"><span class="wheel-marker"></span><span class="wheel-label">色相范围</span></div>
+                  <div class="wheel-copy"><div class="tiny-stat"><span>匹配颜色</span><strong>蓝 · 青</strong></div><div class="tiny-stat"><span>严格度</span><strong>适中</strong></div></div>
+                </div>
+                <label class="slider-row"><span>亮度</span><input type="range" min="0" max="100" value="58" aria-label="亮度范围" /><output>58</output></label>
+                <label class="slider-row"><span>饱和度</span><input type="range" min="0" max="100" value="64" aria-label="饱和度范围" /><output>64</output></label>
+              </section>
+              <section class="filter-section">
+                <div class="filter-section-title">拍摄题材</div>
+                <div class="filter-list">
+                  <button class="filter-row" aria-pressed="true"><svg class="icon"><use href="#i-image" /></svg><span class="filter-name">风光</span><span class="filter-count">8</span></button>
+                  <button class="filter-row" aria-pressed="false"><svg class="icon"><use href="#i-image" /></svg><span class="filter-name">建筑</span><span class="filter-count">2</span></button>
+                  <button class="filter-row" aria-pressed="false"><svg class="icon"><use href="#i-image" /></svg><span class="filter-name">静物</span><span class="filter-count">2</span></button>
+                </div>
+              </section>
+              <section class="filter-section">
+                <div class="filter-section-title">影调</div>
+                <div class="tone-grid"><button class="tone-choice active">自然</button><button class="tone-choice">明亮</button><button class="tone-choice">深色</button></div>
+              </section>
+              <section class="filter-section">
+                <div class="filter-section-title">评分</div>
+                <div class="filter-list">
+                  <button class="filter-row" aria-pressed="false"><svg class="icon" style="fill:#c5aa68;stroke:#c5aa68"><use href="#i-star" /></svg><span class="filter-name">5 星</span><span class="filter-count">3</span></button>
+                  <button class="filter-row" aria-pressed="false"><svg class="icon" style="fill:#c5aa68;stroke:#c5aa68"><use href="#i-star" /></svg><span class="filter-name">4 星及以上</span><span class="filter-count">6</span></button>
+                </div>
+              </section>
+              <section class="filter-section">
+                <div class="filter-section-title">色标</div>
+                <div class="filter-list">
+                  <button class="filter-row" aria-pressed="false"><i class="filter-color-dot" style="--dot:#9d6f68"></i><span class="filter-name">红色</span><span class="filter-count">2</span></button>
+                  <button class="filter-row" aria-pressed="false"><i class="filter-color-dot" style="--dot:#879b78"></i><span class="filter-name">绿色</span><span class="filter-count">4</span></button>
+                  <button class="filter-row" aria-pressed="false"><i class="filter-color-dot" style="--dot:#70899c"></i><span class="filter-name">蓝色</span><span class="filter-count">3</span></button>
+                </div>
+                <p class="filter-footnote">颜色范围按缩略图分析结果匹配。</p>
+              </section>
+            </div>
+          </section>
+        </aside>
+
+        <main id="stage" aria-label="照片工作区">
+          <section class="stage-view active" id="galleryView" aria-label="图库网格">
+            <div class="results-toolbar">
+              <div class="results-title"><strong>全部照片</strong><span>12 张</span></div>
+              <span class="results-divider"></span>
+              <span class="result-chip"><svg class="icon"><use href="#i-star" /></svg>风光</span>
+              <span class="result-chip">2026 年 3 月</span>
+              <span class="result-spacer"></span>
+              <button class="control quiet" data-screen="single" title="打开当前照片"><svg class="icon"><use href="#i-image" /></svg><span>单图预览</span><span class="shortcut">2</span></button>
+              <button class="control quiet icon-only" data-toast="已切换照片详情面板。" aria-label="详情面板"><svg class="icon"><use href="#i-panel" /></svg></button>
+            </div>
+            <div class="photo-grid" id="photoGrid" aria-label="照片网格"></div>
+          </section>
+
+          <section class="stage-view" id="singleView" aria-label="单图预览">
+            <div class="viewer-heading"><strong id="viewerTitle">山谷雪线_001.jpg</strong><span class="viewer-counter" id="viewerCounter">01 / 12</span><span class="spacer"></span><button class="control quiet icon-only" id="prevPhoto" aria-label="上一张" title="上一张 ←"><svg class="icon" style="transform:rotate(180deg)"><use href="#i-next" /></svg></button><button class="control quiet icon-only" id="nextPhoto" aria-label="下一张" title="下一张 →"><svg class="icon"><use href="#i-next" /></svg></button><span class="bar-divider"></span><button class="control quiet" id="zoomButton"><svg class="icon"><use href="#i-zoom" /></svg><span id="zoomLabel">适合窗口</span></button><button class="control quiet icon-only" data-toast="右侧检查器保持打开。" aria-label="检查器" title="检查器"><svg class="icon"><use href="#i-panel" /></svg></button></div>
+              <div class="viewer-canvas" id="viewerCanvas"><img class="viewer-image" id="viewerImage" src="photos/hero-mountain.jpg" alt="山谷雪线风光照片" /><div class="viewer-overlay"><span id="viewerImageName">山谷雪线_001.jpg</span><span>适合窗口 · 100%</span></div></div>
+            <div class="filmstrip-shell"><div class="filmstrip" id="filmstrip" aria-label="照片胶片栏"></div></div>
+          </section>
+        </main>
+
+        <aside class="inspector" id="inspector" aria-label="照片信息">
+          <div class="inspector-heading"><svg class="icon"><use href="#i-panel" /></svg><strong>信息</strong><span class="count" id="inspectorCount">01 / 12</span><button class="control quiet icon-only" data-toast="检查器显示当前照片信息。" aria-label="更多信息操作" title="更多操作"><svg class="icon"><use href="#i-more" /></svg></button></div>
+          <div class="inspector-scroll">
+            <h2 class="inspector-file" id="inspectorFile">山谷雪线_001.jpg</h2>
+            <div class="inspector-path" id="inspectorPath">西北春日 / 2026 / 山脉</div>
+            <div class="inspector-kicker"><span class="status-light"></span><span>已完成本地分析</span></div>
+
+            <section class="inspector-segment">
+              <h3 class="segment-title">文件信息<span class="trailing">JPEG</span></h3>
+              <dl class="file-facts">
+                <div class="fact"><dt>尺寸</dt><dd id="factDimensions">6048 × 4024</dd></div>
+                <div class="fact"><dt>文件大小</dt><dd id="factSize">18.6 MB</dd></div>
+                <div class="fact"><dt>拍摄时间</dt><dd id="factDate">2026-03-18 08:42</dd></div>
+                <div class="fact"><dt>色彩空间</dt><dd>sRGB</dd></div>
+              </dl>
+            </section>
+
+            <section class="inspector-segment">
+              <h3 class="segment-title">直方图<span class="trailing">RGB</span></h3>
+              <div class="histogram-wrap">
+                <svg viewBox="0 0 250 72" preserveAspectRatio="none" role="img" aria-label="照片 RGB 亮度直方图">
+                  <path d="M0 58H250M0 39H250M0 20H250" stroke="#34383a" stroke-width=".7" />
+                  <path d="M0 63 9 62 15 57 20 47 26 39 31 42 37 53 43 58 50 54 55 43 60 28 65 16 70 20 75 39 81 50 87 49 92 34 98 21 104 28 110 48 116 54 122 48 128 33 134 21 140 27 146 46 151 52 157 45 163 30 169 21 175 25 180 40 186 47 192 44 198 32 204 26 210 34 216 45 221 49 227 45 233 41 239 45 250 52V72H0Z" fill="rgb(177 136 101 / 18%)" stroke="#c38e6c" stroke-width="1.15" />
+                  <path d="M0 61 8 60 14 55 20 48 26 45 32 48 38 56 44 59 50 55 56 42 62 29 68 25 74 34 80 49 86 53 92 46 98 31 104 25 110 33 116 47 122 53 128 49 134 37 140 30 146 38 152 50 158 53 164 45 170 33 176 30 182 37 188 47 194 50 200 43 206 37 212 41 218 49 224 53 230 48 236 45 242 49 250 54V72H0Z" fill="rgb(124 161 137 / 14%)" stroke="#80a989" stroke-width="1.1" />
+                  <path d="M0 64 9 63 15 60 21 56 27 52 33 50 39 53 45 58 51 59 57 53 63 44 69 39 75 43 81 52 87 57 93 52 99 42 105 38 111 43 117 53 123 58 129 53 135 45 141 42 147 47 153 55 159 58 165 52 171 44 177 43 183 47 189 54 195 57 201 52 207 47 213 49 219 55 225 58 231 54 237 52 243 55 250 59V72H0Z" fill="rgb(116 148 183 / 14%)" stroke="#7898ba" stroke-width="1.1" />
+                </svg>
+              </div>
+              <div class="histogram-legend"><span class="legend-item"><i style="--legend:#c38e6c"></i>红</span><span class="legend-item"><i style="--legend:#80a989"></i>绿</span><span class="legend-item"><i style="--legend:#7898ba"></i>蓝</span><span class="legend-item" style="margin-left:auto">缩略图来源</span></div>
+            </section>
+
+            <section class="inspector-segment">
+              <h3 class="segment-title">相机参数<svg class="icon" style="width:12px;height:12px"><use href="#i-camera" /></svg></h3>
+              <div class="camera-grid">
+                <div class="camera-item"><span>相机</span><strong>Nikon Z 8</strong></div>
+                <div class="camera-item"><span>镜头</span><strong>NIKKOR Z 24–70</strong></div>
+                <div class="camera-item"><span>焦距</span><strong id="factFocal">50 mm</strong></div>
+                <div class="camera-item"><span>光圈</span><strong id="factAperture">f/8</strong></div>
+                <div class="camera-item"><span>快门</span><strong>1/250 s</strong></div>
+                <div class="camera-item"><span>ISO</span><strong id="factIso">ISO 100</strong></div>
+              </div>
+            </section>
+
+            <section class="inspector-segment">
+              <h3 class="segment-title">我的标记<span class="trailing">编辑</span></h3>
+              <div class="manual-marks"><span class="manual-stars"><svg class="icon"><use href="#i-star" /></svg><svg class="icon"><use href="#i-star" /></svg><svg class="icon"><use href="#i-star" /></svg><svg class="icon"><use href="#i-star" /></svg><svg class="icon"><use href="#i-star" /></svg></span><span class="mark-divider"></span><span class="label-swatches"><i style="--swatch:#9d6f68"></i><i style="--swatch:#c1a16d"></i><i style="--swatch:#879b78"></i><i style="--swatch:#70899c"></i><i style="--swatch:#9181a3"></i></span><span class="manual-mark-note">5 星</span></div>
+            </section>
+
+            <section class="inspector-segment">
+              <h3 class="segment-title">影调与色彩</h3>
+              <div class="analysis-metrics"><div class="metric"><span>亮度</span><strong>68%</strong></div><div class="metric"><span>对比度</span><strong>54%</strong></div><div class="metric"><span>饱和度</span><strong>42%</strong></div></div>
+              <div class="camera-item" style="display:flex;align-items:center;gap:7px;margin-top:8px"><span style="margin:0">主色</span><i class="filter-color-dot" style="--dot:#85959a"></i><strong style="color:#c3cacc;font-size:10px;font-weight:500">#85959A</strong></div>
+            </section>
+          </div>
+        </aside>
+
+        <section id="exportView" aria-label="导出预览">
+          <div class="export-layout">
+            <section class="export-panel">
+              <div class="export-panel-heading"><svg class="icon"><use href="#i-export" /></svg><strong>复制设置</strong><span>目标与命名</span></div>
+              <div class="export-config">
+                <div class="form-group"><label class="form-label">目标文件夹 <small>选择现有位置</small></label><div class="form-input path"><svg class="icon"><use href="#i-folder" /></svg><span>E:\照片归档\2026 春季精选</span></div></div>
+                <div class="form-group"><label class="form-label" for="folderName">新建文件夹名称</label><div class="form-input folder-name"><svg class="icon"><use href="#i-folder" /></svg><input id="folderName" value="西北春日精选" /></div><div class="form-hint">将在目标目录下创建一个新文件夹。</div></div>
+                <div class="form-group"><label class="form-label">目录结构</label><div class="radio-row"><button class="radio-option selected" aria-pressed="true"><span class="radio-dot"></span><span><strong>按拍摄日期</strong><small>年 / 月 / 日</small></span></button><button class="radio-option" aria-pressed="false"><span class="radio-dot"></span><span><strong>保持在同一目录</strong><small>不创建子文件夹</small></span></button></div></div>
+                <div class="form-group"><label class="form-label">文件命名</label><select class="form-select" aria-label="文件命名规则"><option>保留原文件名</option><option>拍摄日期 + 原文件名</option></select></div>
+                <div class="form-group"><label class="form-label">操作方式</label><div class="radio-row"><button class="radio-option selected" aria-pressed="true"><span class="radio-dot"></span><span><strong>复制文件</strong><small>原始照片保留在原位置</small></span></button><button class="radio-option" aria-pressed="false"><span class="radio-dot"></span><span><strong>重命名冲突文件</strong><small>不覆盖已有文件</small></span></button></div></div>
+                <div class="export-safe-note"><svg class="icon"><use href="#i-shield" /></svg><span>执行前将检查目标路径和重名文件。此预览不会更改原始照片。</span></div>
+              </div>
+            </section>
+            <section class="export-panel">
+              <div class="export-panel-heading"><svg class="icon"><use href="#i-list" /></svg><strong>文件清单</strong><span id="exportCount">12 个文件 · 186.4 MB</span></div>
+              <div class="export-list">
+                <div class="file-list-header"><span>文件名</span><span>预期保存路径</span><span style="text-align:right">大小</span></div>
+                <div class="export-file-rows" id="exportRows"></div>
+              </div>
+            </section>
+          </div>
+          <footer class="export-footer">
+            <div class="footer-status"><svg class="icon"><use href="#i-check-circle" /></svg><span><strong>12 个文件</strong> · 未发现重名</span></div>
+            <div class="footer-destination" title="E:\照片归档\2026 春季精选\西北春日精选">E:\照片归档\2026 春季精选\西北春日精选</div>
+            <div class="footer-actions"><button class="control" data-screen="gallery"><span>返回图库</span><span class="shortcut">Esc</span></button><button class="control primary" id="confirmExport"><svg class="icon"><use href="#i-check" /></svg><span>确认导出</span></button></div>
+          </footer>
+        </section>
+      </div>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+      <div class="keyboard-hint">1 图库　2 单图　3 导出　·　Tab 隐藏侧栏　·　双击照片预览</div>
+    </div>
+
+    <script>
+      const assets = [
+        { file: "山谷雪线_001.jpg", date: "2026-03-18 08:42", shortDate: "03.18 · 08:42", size: "18.6 MB", width: "6048 × 4024", palette: ["#87999d", "#526c7c", "#b5aa93"], path: "西北春日 / 2026 / 山脉", focal: "50 mm", aperture: "f/8", iso: "ISO 100" },
+        { file: "DSC_1842.jpg", date: "2026-03-18 09:16", shortDate: "03.18 · 09:16", size: "16.2 MB", width: "6048 × 4024", palette: ["#77858a", "#a7a89b", "#647278"], path: "西北春日 / 2026 / 山脉", focal: "35 mm", aperture: "f/5.6", iso: "ISO 160" },
+        { file: "DSC_1848.jpg", date: "2026-03-18 10:03", shortDate: "03.18 · 10:03", size: "20.4 MB", width: "6048 × 4024", palette: ["#6f8da2", "#b0a78e", "#7f9694"], path: "西北春日 / 2026 / 山脉", focal: "70 mm", aperture: "f/7.1", iso: "ISO 100" },
+        { file: "DSC_1861.jpg", date: "2026-03-18 11:27", shortDate: "03.18 · 11:27", size: "14.8 MB", width: "6048 × 4024", palette: ["#87948d", "#c0a67f", "#707e84"], path: "西北春日 / 2026 / 山脉", focal: "24 mm", aperture: "f/9", iso: "ISO 100" },
+        { file: "DSC_1873.jpg", date: "2026-03-19 07:58", shortDate: "03.19 · 07:58", size: "17.1 MB", width: "6048 × 4024", palette: ["#9a9180", "#71858c", "#a9a99b"], path: "西北春日 / 2026 / 湖畔", focal: "42 mm", aperture: "f/8", iso: "ISO 125" },
+        { file: "DSC_1880.jpg", date: "2026-03-19 08:31", shortDate: "03.19 · 08:31", size: "21.6 MB", width: "6048 × 4024", palette: ["#68808b", "#9a9c88", "#d0b58a"], path: "西北春日 / 2026 / 湖畔", focal: "58 mm", aperture: "f/6.3", iso: "ISO 100" },
+        { file: "DSC_1904.jpg", date: "2026-03-19 16:45", shortDate: "03.19 · 16:45", size: "13.9 MB", width: "6048 × 4024", palette: ["#87766f", "#9b9b8d", "#6c818c"], path: "西北春日 / 2026 / 山脉", focal: "32 mm", aperture: "f/8", iso: "ISO 100" },
+        { file: "DSC_1912.jpg", date: "2026-03-20 06:52", shortDate: "03.20 · 06:52", size: "19.3 MB", width: "6048 × 4024", palette: ["#8f9b99", "#ccaa83", "#607b85"], path: "西北春日 / 2026 / 山谷", focal: "24 mm", aperture: "f/10", iso: "ISO 100" },
+        { file: "DSC_1944.jpg", date: "2026-03-20 09:14", shortDate: "03.20 · 09:14", size: "15.7 MB", width: "6048 × 4024", palette: ["#7a8c88", "#bca888", "#778999"], path: "西北春日 / 2026 / 山谷", focal: "46 mm", aperture: "f/5.6", iso: "ISO 200" },
+        { file: "DSC_1982.jpg", date: "2026-03-20 13:06", shortDate: "03.20 · 13:06", size: "22.1 MB", width: "6048 × 4024", palette: ["#9a8a7a", "#697e88", "#b7b3a2"], path: "西北春日 / 2026 / 山脉", focal: "70 mm", aperture: "f/8", iso: "ISO 100" },
+        { file: "DSC_2018.jpg", date: "2026-03-21 08:03", shortDate: "03.21 · 08:03", size: "16.8 MB", width: "6048 × 4024", palette: ["#6e838e", "#c1ad90", "#89978b"], path: "西北春日 / 2026 / 山脉", focal: "35 mm", aperture: "f/7.1", iso: "ISO 100" },
+        { file: "DSC_2041.jpg", date: "2026-03-21 10:37", shortDate: "03.21 · 10:37", size: "9.9 MB", width: "6048 × 4024", palette: ["#818d8f", "#a9a18b", "#627985"], path: "西北春日 / 2026 / 山谷", focal: "50 mm", aperture: "f/4", iso: "ISO 200" },
+      ].map((asset, index) => ({ ...asset, id: index + 1, src: index === 0 ? "photos/hero-mountain.jpg" : `photos/${String(index + 1).padStart(2, "0")}.jpg` }));
+
+      const exportPaths = ["2026 / 03 / 18", "2026 / 03 / 18", "2026 / 03 / 18", "2026 / 03 / 18", "2026 / 03 / 19", "2026 / 03 / 19", "2026 / 03 / 19", "2026 / 03 / 20", "2026 / 03 / 20", "2026 / 03 / 20", "2026 / 03 / 21", "2026 / 03 / 21"];
+      const grid = document.getElementById("photoGrid");
+      const filmstrip = document.getElementById("filmstrip");
+      const workspace = document.getElementById("workspace");
+      let activeId = 1;
+      let selectedIds = new Set([1, 4, 7]);
+      let currentScreen = "gallery";
+      let toastTimer;
+
+      const svgUse = (id) => `<svg class="icon" aria-hidden="true"><use href="#${id}" /></svg>`;
+      const renderGallery = () => {
+        grid.innerHTML = assets.map((asset) => `
+          <article class="photo-card${asset.id === activeId ? " is-active" : ""}${selectedIds.has(asset.id) ? " is-selected" : ""}" data-id="${asset.id}" tabindex="0" aria-label="${asset.file}，${asset.shortDate}" aria-current="${asset.id === activeId ? "true" : "false"}">
+            <div class="photo-frame">
+              <img src="${asset.src}" alt="${asset.file}" loading="lazy" draggable="false" />
+              <button class="selection-toggle" data-select-id="${asset.id}" aria-label="选择 ${asset.file}" aria-pressed="${selectedIds.has(asset.id)}">${svgUse("i-check")}</button>
+              ${asset.id <= 4 ? `<span class="rating-badge">${svgUse("i-star")} ${asset.id === 1 ? "5.0" : "4.8"}</span>` : ""}
+            </div>
+            <div class="card-meta"><span class="file-name" title="${asset.file}">${asset.file}</span><div class="file-subline"><time>${asset.shortDate}</time><span class="palette-dots" aria-label="主要颜色">${asset.palette.map((color) => `<i style="--dot:${color}" title="${color}"></i>`).join("")}</span></div></div>
+          </article>`).join("") + `<div class="empty-search" id="emptySearch">没有找到匹配的照片</div>`;
+        updateSelectionSummary();
+      };
+      const renderFilmstrip = () => {
+        filmstrip.innerHTML = assets.map((asset) => `<button class="film-thumb${asset.id === activeId ? " active" : ""}${selectedIds.has(asset.id) ? " selected" : ""}" data-film-id="${asset.id}" aria-label="${asset.file}"><img src="${asset.src}" alt="" loading="lazy" draggable="false" /></button>`).join("");
+      };
+      const renderExportRows = () => {
+        document.getElementById("exportRows").innerHTML = assets.map((asset, index) => `<div class="export-file-row"><div class="export-file-name"><span class="file-icon">${svgUse("i-image")}</span><span class="name-copy" title="${asset.file}">${asset.file}</span></div><div class="export-file-path" title="${exportPaths[index]} / ${asset.file}">${exportPaths[index]} / ${asset.file}</div><div class="export-file-size">${asset.size}</div></div>`).join("");
+      };
+      const assetById = (id) => assets.find((asset) => asset.id === Number(id)) || assets[0];
+      const updateInspector = () => {
+        const asset = assetById(activeId);
+        const number = String(asset.id).padStart(2, "0");
+        document.getElementById("inspectorCount").textContent = `${number} / ${assets.length}`;
+        document.getElementById("inspectorFile").textContent = asset.file;
+        document.getElementById("inspectorPath").textContent = asset.path;
+        document.getElementById("factDimensions").textContent = asset.width;
+        document.getElementById("factSize").textContent = asset.size;
+        document.getElementById("factDate").textContent = asset.date;
+        document.getElementById("factFocal").textContent = asset.focal;
+        document.getElementById("factAperture").textContent = asset.aperture;
+        document.getElementById("factIso").textContent = asset.iso;
+        document.getElementById("viewerTitle").textContent = asset.file;
+        document.getElementById("viewerImageName").textContent = asset.file;
+        document.getElementById("viewerCounter").textContent = `${number} / ${assets.length}`;
+        const viewerImage = document.getElementById("viewerImage");
+        viewerImage.src = asset.src;
+        viewerImage.alt = asset.file;
+        viewerImage.classList.remove("zoomed");
+        document.getElementById("zoomLabel").textContent = "适合窗口";
+        renderGallery();
+        renderFilmstrip();
+      };
+      const updateSelectionSummary = () => {
+        const count = selectedIds.size;
+        document.getElementById("selectionSummary").textContent = `已选 ${count} 张`;
+        document.querySelectorAll(".selection-toggle").forEach((button) => {
+          const selected = selectedIds.has(Number(button.dataset.selectId));
+          button.setAttribute("aria-pressed", String(selected));
+        });
+      };
+      const selectActive = (id) => {
+        activeId = Number(id);
+        updateInspector();
+      };
+      const setScreen = (screen) => {
+        currentScreen = screen;
+        workspace.classList.toggle("export-mode", screen === "export");
+        document.querySelectorAll(".stage-view").forEach((view) => view.classList.toggle("active", view.id === (screen === "single" ? "singleView" : "galleryView")));
+        document.querySelectorAll(".rail-button[data-screen]").forEach((button) => {
+          if (button.dataset.screen === screen) button.setAttribute("aria-current", "page");
+          else button.removeAttribute("aria-current");
+        });
+        document.querySelectorAll(".segmented [data-screen]").forEach((button) => button.classList.toggle("selected", button.dataset.screen === screen));
+        document.getElementById("currentCollection").textContent = screen === "export" ? "导出预览" : screen === "single" ? "单图预览" : "西北春日 · 2026";
+        if (screen === "single") updateInspector();
+      };
+      const showToast = (message) => {
+        const toast = document.getElementById("toast");
+        toast.textContent = message;
+        toast.classList.add("visible");
+        window.clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => toast.classList.remove("visible"), 2300);
+      };
+
+      renderGallery();
+      renderFilmstrip();
+      renderExportRows();
+      updateInspector();
+
+      document.addEventListener("click", (event) => {
+        const screenButton = event.target.closest("[data-screen]");
+        if (screenButton) { setScreen(screenButton.dataset.screen); return; }
+        const selectButton = event.target.closest("[data-select-id]");
+        if (selectButton) {
+          const id = Number(selectButton.dataset.selectId);
+          selectedIds.has(id) ? selectedIds.delete(id) : selectedIds.add(id);
+          renderGallery(); renderFilmstrip(); updateSelectionSummary();
+          event.stopPropagation();
+          return;
+        }
+        const filmButton = event.target.closest("[data-film-id]");
+        if (filmButton) { selectActive(filmButton.dataset.filmId); return; }
+        const card = event.target.closest(".photo-card");
+        if (card) { selectActive(card.dataset.id); return; }
+        const filterButton = event.target.closest(".filter-row");
+        if (filterButton) { filterButton.setAttribute("aria-pressed", String(filterButton.getAttribute("aria-pressed") !== "true")); return; }
+        const toneButton = event.target.closest(".tone-choice");
+        if (toneButton) { document.querySelectorAll(".tone-choice").forEach((choice) => choice.classList.toggle("active", choice === toneButton)); return; }
+        const radio = event.target.closest(".radio-option");
+        if (radio) { radio.parentElement.querySelectorAll(".radio-option").forEach((option) => { option.classList.toggle("selected", option === radio); option.setAttribute("aria-pressed", String(option === radio)); }); return; }
+        const library = event.target.closest("[data-library]");
+        if (library) { document.querySelectorAll("[data-library]").forEach((row) => row.classList.toggle("active", row === library)); return; }
+        const toastButton = event.target.closest("[data-toast]");
+        if (toastButton) showToast(toastButton.dataset.toast);
+      });
+
+      document.addEventListener("dblclick", (event) => {
+        const card = event.target.closest(".photo-card");
+        if (!card || event.target.closest(".selection-toggle")) return;
+        selectActive(card.dataset.id);
+        setScreen("single");
+      });
+      grid.addEventListener("keydown", (event) => {
+        if ((event.key === "Enter" || event.key === " ") && event.target.matches(".photo-card")) {
+          event.preventDefault();
+          selectActive(event.target.dataset.id);
+          setScreen("single");
+        }
+      });
+      document.getElementById("searchInput").addEventListener("input", (event) => {
+        const query = event.target.value.trim().toLocaleLowerCase();
+        let shown = 0;
+        document.querySelectorAll(".photo-card").forEach((card) => {
+          const visible = assetById(card.dataset.id).file.toLocaleLowerCase().includes(query);
+          card.hidden = !visible;
+          if (visible) shown++;
+        });
+        document.querySelector(".results-title span").textContent = `${shown} 张`;
+        document.getElementById("emptySearch").style.display = shown ? "none" : "block";
+      });
+      document.getElementById("sortSelect").addEventListener("change", (event) => {
+        const sorted = [...assets];
+        if (event.target.value === "name") sorted.sort((a, b) => a.file.localeCompare(b.file, "zh-CN"));
+        if (event.target.value === "size") sorted.sort((a, b) => Number.parseFloat(a.size) - Number.parseFloat(b.size));
+        if (event.target.value === "capture") sorted.sort((a, b) => a.id - b.id);
+        const orderedIds = sorted.map((asset) => asset.id);
+        [...grid.children].sort((a, b) => orderedIds.indexOf(Number(a.dataset.id)) - orderedIds.indexOf(Number(b.dataset.id))).forEach((card) => grid.append(card));
+      });
+      document.getElementById("prevPhoto").addEventListener("click", () => selectActive(activeId <= 1 ? assets.length : activeId - 1));
+      document.getElementById("nextPhoto").addEventListener("click", () => selectActive(activeId >= assets.length ? 1 : activeId + 1));
+      document.getElementById("zoomButton").addEventListener("click", () => {
+        const image = document.getElementById("viewerImage");
+        const zoomed = image.classList.toggle("zoomed");
+        document.getElementById("zoomLabel").textContent = zoomed ? "填充画布" : "适合窗口";
+      });
+      document.getElementById("viewerImage").addEventListener("dblclick", (event) => {
+        event.currentTarget.classList.toggle("zoomed");
+        document.getElementById("zoomLabel").textContent = event.currentTarget.classList.contains("zoomed") ? "填充画布" : "适合窗口";
+      });
+      document.getElementById("confirmExport").addEventListener("click", () => showToast("导出预览已确认 · 目标路径与文件名检查通过。"));
+      document.addEventListener("keydown", (event) => {
+        const editing = event.target.closest("input, textarea, select, [contenteditable='true']");
+        if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          workspace.classList.toggle("chrome-hidden");
+          return;
+        }
+        if (editing || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key === "1") setScreen("gallery");
+        if (event.key === "2") setScreen("single");
+        if (event.key === "3") setScreen("export");
+        if (event.key === "Escape") setScreen("gallery");
+        if (currentScreen === "single" && event.key === "ArrowLeft") selectActive(activeId <= 1 ? assets.length : activeId - 1);
+        if (currentScreen === "single" && event.key === "ArrowRight") selectActive(activeId >= assets.length ? 1 : activeId + 1);
+      });
+
+      document.querySelectorAll("input[type='range']").forEach((input) => input.addEventListener("input", () => { input.nextElementSibling.value = input.value; }));
+      const requestedScreen = new URLSearchParams(window.location.search).get("screen");
+      if (["gallery", "single", "export"].includes(requestedScreen)) setScreen(requestedScreen);
+    </script>
+  </body>
+</html>

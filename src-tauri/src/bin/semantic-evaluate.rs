@@ -483,7 +483,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let topic_model = TopicModelKind::parse(&arguments.model).ok_or_else(|| {
         format!(
-            "unsupported --model '{}'; use siglip2-base",
+            "unsupported --model '{}'; use siglip2-base or siglip2-so400m-patch14-384",
             arguments.model
         )
     })?;
@@ -495,7 +495,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .join("models")
             .join(match topic_model {
                 TopicModelKind::Siglip2Base => "siglip2-base-patch16-224",
-                _ => unreachable!("only the bundled SigLIP 2 topic model is accepted"),
+                TopicModelKind::Siglip2So400m14_384 => "siglip2-so400m-patch14-384",
+                _ => unreachable!("only the bundled SigLIP 2 topic models are accepted"),
             })
     });
     let runtime = arguments.runtime.unwrap_or_else(|| {
@@ -1515,6 +1516,14 @@ fn discover_evaluation_inputs(
     let known_labels = semantic_catalog()
         .into_iter()
         .map(|label| label.id)
+        // The seven-topic scoring bank keeps scoring retired topics that are no
+        // longer offered as catalog choices; evaluation folders may still use
+        // those ids because the raw score bank still reports them.
+        .chain(
+            photo_organizer_lib::topics::TOPIC_LABELS
+                .iter()
+                .map(|label| label.id.to_owned()),
+        )
         .chain(std::iter::once("unknown".into()))
         .collect::<HashSet<_>>();
     let mut inputs = Vec::new();
@@ -1924,7 +1933,12 @@ fn score_semantics(topic_model: TopicModelKind) -> &'static str {
         TopicModelKind::Siglip2Base => {
             "SigLIP 2 sigmoid(logits_per_image), per-label independent score"
         }
-        _ => unreachable!("only the bundled SigLIP 2 topic model is accepted"),
+        // The SO400M profile ships split vision/text towers, so the production
+        // score is the raw cosine between the two embeddings.
+        TopicModelKind::Siglip2So400m14_384 => {
+            "SigLIP 2 SO400M cosine(image embedding, prompt embedding), per-label independent score"
+        }
+        _ => unreachable!("only the bundled SigLIP 2 topic models are accepted"),
     }
 }
 
